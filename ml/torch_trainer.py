@@ -9,6 +9,7 @@ Follows strict quantitative principles:
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -20,7 +21,7 @@ import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader, TensorDataset
 
-from ml.features import FEATURE_COLUMNS
+from ml.features import FEATURE_COLUMNS, SEQUENCE_LENGTH, sequence_matrix
 from ml.torch_models import TemporalGRUPredictor
 
 logger = logging.getLogger("PyTorchTrainer")
@@ -60,15 +61,15 @@ class PyTorchFinancialTrainer:
     ) -> Tuple[TensorDataset, TensorDataset, TensorDataset, Dict[str, Any]]:
         """Split data chronologically into Train, Validation, and Out-of-Sample Test sets."""
         # Ensure chronological sort
-        if "time" in df.columns:
-            df = df.sort_values("time").reset_index(drop=True)
+        df = df.assign(time=pd.to_datetime(df["time"], utc=True)).sort_values("time").reset_index(drop=True)
             
         # Target column
         target_col = "label" if "label" in df.columns else ("target" if "target" in df.columns else None)
         if target_col is None:
             raise ValueError("DataFrame must contain 'label' or 'target' column.")
 
-        X_raw = df[self.features].fillna(0.0).values.astype(np.float32)
+        steps = SEQUENCE_LENGTH if any(c.startswith("lag1_") for c in df) else 1
+        X_raw = sequence_matrix(df, self.features, steps)
         y_raw = df[target_col].values.astype(np.float32)
 
         # Direction labels: if direction column exists, map to 0 (SELL), 1 (HOLD), 2 (BUY)
@@ -80,18 +81,27 @@ class PyTorchFinancialTrainer:
             # Fallback direction from label
             dir_labels = np.where(y_raw == 1, 2, 0).astype(np.int64)
 
-        n_samples = len(df)
-        train_end = int(n_samples * train_ratio)
-        val_end = int(n_samples * (train_ratio + val_ratio))
-
-        # Apply purging: discard the last `purge_bars` of train and val to avoid lookahead leak
-        train_idx = np.arange(0, max(0, train_end - purge_bars))
-        val_idx = np.arange(train_end, max(train_end, val_end - purge_bars))
-        test_idx = np.arange(val_end, n_samples)
-
-        # Compute scaling statistics strictly on Train set ONLY (no future leak)
-        mean_vals = np.mean(X_raw[train_idx], axis=0)
-        std_vals = np.std(X_raw[train_idx], axis=0)
+        times = df["time"]
+        unique = times.drop_duplicates().to_numpy()
+        train_end = int(len(unique) * train_ratio)
+        val_end = int(len(unique) * (train_ratio + val_ratio))
+        if not (0 <= purge_bars < train_end and train_end + purge_bars < val_end < len(unique)):
+            raise ValueError("Not enough distinct timestamps for chronological splits")
+        train_mask = times < unique[train_end - purge_bars]
+        val_mask = (times >= unique[train_end]) & (times < unique[val_end - purge_bars])
+        if "label_end" in df:
+            ends = pd.to_datetime(df["label_end"], utc=True)
+            if ends.isna().any() or (ends < times).any():
+                raise ValueError("Invalid label_end timestamps")
+            train_mask &= ends < unique[train_end]
+            val_mask &= ends < unique[val_end]
+        train_idx = np.flatnonzero(train_mask)
+        val_idx = np.flatnonzero(val_mask)
+        test_idx = np.flatnonzero(times >= unique[val_end])
+        if not len(train_idx) or not len(val_idx):
+            raise ValueError("No samples after label horizon purge")
+        mean_vals = np.mean(X_raw[train_idx], axis=(0, 1))
+        std_vals = np.std(X_raw[train_idx], axis=(0, 1))
         std_vals[std_vals == 0.0] = 1.0
 
         # Standardize features
@@ -100,6 +110,8 @@ class PyTorchFinancialTrainer:
         stats = {
             "mean": mean_vals.tolist(),
             "std": std_vals.tolist(),
+            "sequence_length": steps,
+            "test_start": times.iloc[test_idx[0]].isoformat(),
             "features": self.features,
             "train_samples": len(train_idx),
             "val_samples": len(val_idx),
@@ -133,7 +145,10 @@ class PyTorchFinancialTrainer:
         """Execute chronological model training and save checkpoint."""
         logger.info(f"Loading dataset from {dataset_path}...")
         df = pd.read_csv(dataset_path)
+        with open(dataset_path, "rb") as dataset:
+            dataset_sha256 = hashlib.sha256(dataset.read()).hexdigest()
 
+        torch.manual_seed(42)
         train_ds, val_ds, test_ds, stats = self.prepare_data(df)
         train_loader = DataLoader(train_ds, batch_size=self.batch_size, shuffle=True)
         val_loader = DataLoader(val_ds, batch_size=self.batch_size, shuffle=False)
@@ -175,7 +190,7 @@ class PyTorchFinancialTrainer:
                 optimizer.zero_grad()
 
                 out = model(X_b)
-                loss_success = bce_loss_fn(out["direction_logits"][:, [2]] - out["direction_logits"][:, [0]], y_b)
+                loss_success = bce_loss_fn(out["success_logits"], y_b)
                 loss_dir = ce_loss_fn(out["direction_logits"], dir_b)
                 total_loss = loss_success + 0.5 * loss_dir
 
@@ -205,7 +220,7 @@ class PyTorchFinancialTrainer:
                     X_b, y_b, dir_b = X_b.to(self.device), y_b.to(self.device), dir_b.to(self.device)
                     out = model(X_b)
 
-                    loss_success = bce_loss_fn(out["direction_logits"][:, [2]] - out["direction_logits"][:, [0]], y_b)
+                    loss_success = bce_loss_fn(out["success_logits"], y_b)
                     loss_dir = ce_loss_fn(out["direction_logits"], dir_b)
                     v_loss = loss_success + 0.5 * loss_dir
 
@@ -268,18 +283,16 @@ class PyTorchFinancialTrainer:
 
         test_acc = test_correct / max(test_total, 1)
         
-        # Calculate AUC if sklearn available
-        auc_score = 0.5
-        try:
-            from sklearn.metrics import roc_auc_score
-            auc_score = float(roc_auc_score(y_test_true, y_test_probs))
-        except Exception:
-            pass
+        from sklearn.metrics import roc_auc_score
+        auc_score = round(float(roc_auc_score(y_test_true, y_test_probs)), 4) if len(set(y_test_true)) == 2 else None
 
         # Save model checkpoint
         os.makedirs(os.path.dirname(save_model_path), exist_ok=True)
         checkpoint = {
             "model_type": "TemporalGRUPredictor",
+            "sequence_length": stats["sequence_length"],
+            "test_start": stats["test_start"],
+            "dataset_sha256": dataset_sha256,
             "state_dict": best_state,
             "features": self.features,
             "scaling": {
@@ -289,17 +302,20 @@ class PyTorchFinancialTrainer:
             "metrics": {
                 "val_loss": best_val_loss,
                 "test_accuracy": round(test_acc, 4),
-                "test_auc": round(auc_score, 4),
+                "test_auc": auc_score,
                 "test_samples": test_total,
             },
             "trained_at": time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()),
         }
         torch.save(checkpoint, save_model_path)
-        logger.info(f"PyTorch model saved to {save_model_path} | Test Acc: {test_acc:.2%}, Test AUC: {auc_score:.4f}")
+        logger.info(f"PyTorch model saved to {save_model_path} | Test Acc: {test_acc:.2%}, Test AUC: {auc_score}")
 
         # Save json report
         report = {
             "model_path": save_model_path,
+            "sequence_length": stats["sequence_length"],
+            "test_start": stats["test_start"],
+            "dataset_sha256": dataset_sha256,
             "device": str(self.device),
             "features": self.features,
             "data_splits": {

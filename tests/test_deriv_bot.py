@@ -9,12 +9,29 @@ Tests cover:
 import pytest
 import pandas as pd
 import numpy as np
+from unittest.mock import Mock
 
 from core.constants import Direction
 from execution.deriv_connector import DerivConnector, DerivSymbolSpec
 from strategy.synthetic_spike import SpikeSniperStrategy, SpikeSignal
 from strategy.synthetic_volatility import SyntheticVolatilityStrategy, SyntheticVolatilitySignal
 from risk.synthetic_risk import SyntheticRiskManager, SyntheticRiskConfig
+
+
+@pytest.mark.parametrize("execution", [{}, {"entries_enabled": False}, {"entries_enabled": "true"}])
+def test_retired_deriv_never_connects_or_manages_positions(execution):
+    from run_deriv_bot import QuantumDerivBot
+
+    bot = QuantumDerivBot.__new__(QuantumDerivBot)
+    bot.config = {"execution": execution}
+    bot.connector = Mock()
+    bot._manage_open_positions = Mock()
+    bot.start()
+    bot._iteration()
+    bot._execute_spike_trade(None, 10_000)
+    bot._execute_volatility_trade(None, 10_000)
+    assert not bot.connector.mock_calls
+    bot._manage_open_positions.assert_not_called()
 
 
 class TestDerivConnector:

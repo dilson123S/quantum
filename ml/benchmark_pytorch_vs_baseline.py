@@ -1,12 +1,7 @@
-"""Benchmark: PyTorch Deep Learning vs Buy-and-Hold & Rule Baseline.
-
-Compares:
-1. Buy and Hold
-2. Unfiltered Rule-Based Baseline
-3. PyTorch Temporal GRU Filtered Strategy (with realistic spread, slippage, and commissions)
-"""
+"""Compare model predictions on the recorded chronological test window."""
 from __future__ import annotations
 
+import hashlib
 import os
 import sys
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
@@ -15,90 +10,59 @@ import numpy as np
 import pandas as pd
 import torch
 
+from sklearn.metrics import average_precision_score, brier_score_loss, roc_auc_score
+
+from ml.features import sequence_matrix
 from ml.torch_predictor import PyTorchPredictor
 
 
 def run_benchmark(
     dataset_path: str = "data/ml_dataset.csv",
     model_path: str = "data/torch_model_bot_d.pt",
-    test_ratio: float = 0.20,
-    slippage_points: float = 1.0,
-    commission_per_trade: float = 3.5,
+    threshold: float = 0.52,
 ) -> dict:
-    df = pd.read_csv(dataset_path)
-    if "time" in df.columns:
-        df = df.sort_values("time").reset_index(drop=True)
-
-    n_samples = len(df)
-    test_start = int(n_samples * (1.0 - test_ratio))
-    df_test = df.iloc[test_start:].copy().reset_index(drop=True)
-
+    if not 0.0 <= threshold <= 1.0:
+        raise ValueError("Threshold must be between 0 and 1")
     predictor = PyTorchPredictor(model_path=model_path, device="cpu")
-
-    # Evaluate on test set
-    y_true = df_test["label"].values if "label" in df_test.columns else df_test["target"].values
-    
-    # 1. Buy and Hold Simulation
-    closes = df_test["close"].values if "close" in df_test.columns else np.linspace(2000, 2100, len(df_test))
-    bnh_return_pct = ((closes[-1] - closes[0]) / max(closes[0], 1.0)) * 100.0
-
-    # 2. Rule Baseline (Every signal taken)
-    baseline_win_rate = float(np.mean(y_true)) * 100.0
-    baseline_trades = len(df_test)
-    baseline_pnl = (np.sum(y_true == 1) * 2.0 - np.sum(y_true == 0) * 1.0) * 50.0 - (baseline_trades * commission_per_trade)
-
-    # 3. PyTorch Model Filtered (Only take trades where P(success) >= 0.55)
-    # Using features to predict
-    X_test = df_test[predictor.features].fillna(0.0).values.astype(np.float32)
+    if not predictor.is_ready or not predictor.test_start:
+        raise ValueError("A checkpoint with a recorded chronological test window is required")
+    with open(dataset_path, "rb") as dataset:
+        if hashlib.sha256(dataset.read()).hexdigest() != predictor.dataset_sha256:
+            raise ValueError("Dataset hash differs from the checkpoint evaluation dataset")
+    df = pd.read_csv(dataset_path)
+    times = pd.to_datetime(df["time"], utc=True)
+    df_test = df.loc[times >= pd.Timestamp(predictor.test_start)]
+    if df_test.empty:
+        raise ValueError("No test rows in the recorded test window")
+    y_true = df_test["label" if "label" in df_test else "target"].to_numpy()
+    features = sequence_matrix(df_test, predictor.features, predictor.sequence_length)
     if predictor.mean is not None and predictor.std is not None:
-        X_test = (X_test - predictor.mean) / predictor.std
-
+        features = (features - predictor.mean) / predictor.std
     with torch.no_grad():
-        tensor_x = torch.from_numpy(X_test)
-        out = predictor.model(tensor_x)
-        probs = out["success_prob"].numpy().flatten()
+        probs = predictor.model(torch.from_numpy(features))["success_prob"].numpy().ravel()
+    selected = probs >= threshold
 
-    threshold = 0.52
-    selected_mask = probs >= threshold
-    model_trades = int(np.sum(selected_mask))
-
-    if model_trades > 0:
-        model_wins = int(np.sum((y_true == 1) & selected_mask))
-        model_losses = int(np.sum((y_true == 0) & selected_mask))
-        model_win_rate = (model_wins / model_trades) * 100.0
-        # Target RR 2:1
-        gross_profit = model_wins * 100.0
-        gross_loss = model_losses * 50.0
-        costs = model_trades * (commission_per_trade + slippage_points * 2.0)
-        net_profit = gross_profit - gross_loss - costs
-        profit_factor = round(gross_profit / max(gross_loss + costs, 1.0), 2)
-    else:
-        model_wins, model_losses = 0, 0
-        model_win_rate = 0.0
-        net_profit = 0.0
-        profit_factor = 0.0
-
-    results = {
-        "test_period_samples": len(df_test),
-        "buy_and_hold_return_pct": round(bnh_return_pct, 2),
-        "unfiltered_baseline": {
-            "total_trades": baseline_trades,
-            "win_rate_pct": round(baseline_win_rate, 2),
-            "estimated_pnl_usd": round(baseline_pnl, 2),
-        },
-        "pytorch_filtered_strategy": {
-            "total_trades": model_trades,
-            "win_rate_pct": round(model_win_rate, 2),
-            "wins": model_wins,
-            "losses": model_losses,
-            "profit_factor": profit_factor,
-            "net_profit_usd": round(net_profit, 2),
-            "costs_deducted_usd": round(model_trades * (commission_per_trade + slippage_points * 2.0), 2),
-        },
+    return {
+        "test_start": predictor.test_start,
+        "test_samples": len(y_true),
+        "baseline_label_rate": float(y_true.mean()),
+        "roc_auc": float(roc_auc_score(y_true, probs)) if len(np.unique(y_true)) == 2 else None,
+        "average_precision": float(average_precision_score(y_true, probs)) if y_true.any() else None,
+        "brier_score": float(brier_score_loss(y_true, probs)),
+        "threshold": threshold,
+        "coverage": float(selected.mean()),
+        "selected_label_rate": float(y_true[selected].mean()) if selected.any() else None,
+        "rejected_label_rate": float(y_true[~selected].mean()) if (~selected).any() else None,
     }
-    return results
 
 
 if __name__ == "__main__":
-    res = run_benchmark()
+    import argparse
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("dataset_path")
+    parser.add_argument("model_path")
+    parser.add_argument("--threshold", type=float, default=0.52)
+    args = parser.parse_args()
+    res = run_benchmark(args.dataset_path, args.model_path, args.threshold)
     print(json.dumps(res, indent=2))

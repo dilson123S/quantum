@@ -155,3 +155,30 @@ def test_purged_temporal_splits_do_not_overlap_label_horizon():
         validation_start = times.iloc[validation_idx].min()
         assert train_end < validation_start
         assert (validation_start - train_end) >= pd.Timedelta(minutes=15 * 6)
+
+def test_feature_frame_matches_latest_closed_bar(sample_ohlcv_with_indicators):
+    frame = sample_ohlcv_with_indicators
+    latest = extract_features_dataframe(frame).iloc[-1].to_dict()
+    assert latest == extract_features(frame)
+
+
+def test_purge_uses_label_end_even_for_sparse_candidates():
+    times = pd.Series(pd.date_range("2026-01-01", periods=24, freq="h", tz="UTC"))
+    ends = times + pd.Timedelta(hours=4)
+    for train, val in _purged_temporal_splits(times, 3, 1, ends):
+        assert ends.iloc[train].max() < times.iloc[val].min()
+
+def test_temporal_features_keep_the_current_candidate_last(sample_ohlcv_with_indicators):
+    from ml.features import SEQUENCE_LENGTH, prior_bar_features, sequence_matrix
+
+    frame = sample_ohlcv_with_indicators
+    current = extract_features(frame, direction="SELL")
+    history = prior_bar_features(frame, SEQUENCE_LENGTH, None, "SELL")
+    matrix = sequence_matrix(pd.DataFrame([{**history, **current}]), FEATURE_COLUMNS, SEQUENCE_LENGTH)
+    assert matrix.shape == (1, 6, len(FEATURE_COLUMNS))
+    np.testing.assert_allclose(matrix[0, -1], list(current.values()))
+    previous = frame.iloc[:-1]
+    last_bar = previous.iloc[-1]
+    expected = extract_features(previous, spread_points=last_bar["spread"],
+                                atr_value=last_bar["atr"], direction="SELL")
+    np.testing.assert_allclose(matrix[0, -2], list(expected.values()))

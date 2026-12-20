@@ -17,10 +17,10 @@ def test_parallel_bots_configurations():
     )
 
     configs = [
-        ('config/bot_a_gold', 26082511, 'BOT-A', True, 0.45, 5),
-        ('config/bot_b_gold', 26082512, 'BOT-B', True, 0.55, 5),
-        ('config/bot_c_gold', 26082513, 'BOT-C', True, 0.65, 5),
-        ('config/bot_d_gold', 26082514, 'BOT-D', False, 0.65, 5),
+        ('config/bot_a_gold', 26082511, 'BOT-A', False, 0.45, 0),
+        ('config/bot_b_gold', 26082512, 'BOT-B', False, 0.55, 0),
+        ('config/bot_c_gold', 26082513, 'BOT-C', False, 0.70, 0),
+        ('config/bot_d_gold', 26082514, 'BOT-D', False, 0.60, 5),
     ]
 
     magics = set()

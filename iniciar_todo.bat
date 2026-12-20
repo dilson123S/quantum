@@ -10,7 +10,7 @@ start "Quantum Dashboard (Puerto 8000)" cmd /k "cd /d %~dp0 && python dashboard_
 
 timeout /t 2 /nobreak >nul
 
-echo [2/2] Iniciando Bots Cuantitativos MT5 (Oro, BTC, ETH, SOL + Telegram) ...
+echo [2/2] Iniciando la flota autorizada de MT5 y Telegram ...
 start "Quantum Bots MT5 (Supervisado)" cmd /k "cd /d %~dp0 && python run_demo_bots.py"
 
 echo.

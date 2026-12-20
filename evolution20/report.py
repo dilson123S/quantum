@@ -1,0 +1,54 @@
+from datetime import datetime,UTC
+import json
+import pandas as pd
+from .rules import OUT,ARMS
+from .dashboard import read
+
+def grid(df):
+    def val(v):return f"{v:.2f}" if isinstance(v,float) else str(v)
+    return "\n".join(["| "+" | ".join(df.columns)+" |","|"+"---|"*len(df.columns)]+["| "+" | ".join(map(val,r))+" |" for r in df.itertuples(index=False,name=None)])
+def build():
+    rank=pd.read_csv(OUT/"ranking.csv");cap=rank.capital.min();main=rank[(rank.capital==cap)&(rank.cost==1)]
+    single=main[main.book.isin(ARMS)].sort_values("delta",ascending=False)
+    labels={"book":"Cartera","n":"Cierres","net_usd":"Neto USD","delta":"Incremento USD","per_market_day":"Por jornada","dd_pct":"DD %","pf":"PF","delta_p05_usd":"P05 incremento","delta_p95_usd":"P95 incremento"}
+    freq=pd.read_csv(OUT/"frequency.csv")
+    ext=pd.read_pickle(OUT/"external_closes.pkl")
+    ext_table=ext.groupby(["symbol","cost"]).net_usd.sum().unstack().reset_index()
+    ext_table.columns=["Instrumento","Neto 100 %","125 %","150 %","200 %"]
+    core=main[main.book.isin(["Evolution 1.3","SP + Tokyo","target 3","target 5","target 7","target 10","breadth 5","breadth 7","breadth 10","adaptive"])]
+    def ranking(d):return grid(d[list(labels)].rename(columns=labels))
+    stress=rank[rank.book.isin(["Evolution 1.3","SP + Tokyo","session_expansion/M15/USDJPY","target 10","breadth 5"])].pivot_table(index=["capital","book"],columns="cost",values="net_usd").reset_index()
+    stress.columns=["Capital USD","Cartera","Neto 100 %","125 %","150 %","200 %"]
+    daily=[]
+    for k in core.book:
+        g=freq[(freq.capital==cap)&(freq.book==k)]
+        d=g[g.dimension=="date"].closes
+        daily.append([k,len(d),int((d==0).sum()),int((d>=5).sum()),g[g.dimension=="week"].closes.mean(),g[g.dimension=="month"].closes.mean()])
+    txt=["# Quantum Evolution 2.0","## Decisión de incorporación",
+         "La primera incorporación propuesta es expansión de volatilidad M15 en USDJPY durante la sesión de Tokio, con riesgo máximo de 0,10 % y el mismo presupuesto de Evolution 1.3. Requiere autorización expresa para integrar el candidato en el coordinador existente. Momentum contextual M15 en US SP 500 queda en observación. Su mayor aporte en el primer período perdió continuidad en octubre–noviembre. La ejecución demo sigue en 1.3. El proceso 2.0 sella hipótesis, calcula presupuestos indicativos y madura las trayectorias usando ticks posteriores.",
+         "## Frecuencia y rentabilidad de la cuenta compartida",
+         "Enero–septiembre de 2026. Equity inicial de 7.980,61 USD. La base coincide con 1.3 en cierres, neto y drawdown para ambos capitales. El promedio divide los cierres por las 234 fechas UTC con algún tick en el universo. Incluye jornadas parciales y fechas reservadas como margen temporal en cada trimestre. Los cinco objetivos de frecuencia se ensayaron ampliando un conjunto fijo de reglas. La frecuencia observada la determina el libro tras lotaje, ocupación y frenos de riesgo.",
+         ranking(core),grid(pd.DataFrame(daily,columns=["Cartera","Jornadas","Sin cierres¹","Con 5 o más¹","Por semana","Por mes"])),
+         "¹ Los recorridos liquidados se asignan a su fecha de entrada para describir la frecuencia operable. El archivo de frecuencia incluye las semanas y jornadas con cero entradas. El neto semanal agrupado de esta forma puede diferir del flujo de caja por fecha de cierre.",
+         "La cartera con EURUSD líquido adicional alcanzó 5,61 operaciones por jornada y perdió 232,76 USD. La mayor amplitud con GBPUSD y USDJPY llegó al freno global de drawdown. Al añadir metales, el lote mínimo, el presupuesto disponible y el freno ya alcanzado impidieron aumentar los cierres. En el libro de nueve especialistas se obtuvieron 4,02 operaciones por jornada con 255,93 USD netos, muy por debajo de los 566,27 USD de 1.3. No hay evidencia de una frecuencia sostenible de cinco operaciones rentables por jornada.",
+         "## Aporte incremental de cada especialista",ranking(single),
+         "El incremento compara el libro compartido con y sin cada especialista. Incluye desplazamiento de señales de las dos estrategias base. El par SP + Tokio también fue comparado contra sus dos componentes usados individualmente. Con equity demo, añadir Tokio sobre el libro con S&P aportó 21,29 USD y añadir S&P sobre el libro con Tokio aportó 44,39 USD. Esta combinación se examinó después de observar los resultados individuales y su ventaja aparente admite sesgo de selección.",
+         "## Estrés de costos y capital",grid(stress),
+         "## Validación y modelos",
+         "Walk-forward expansivo con decisiones en enero, abril y julio de 2026. El selector adaptativo usa retornos en R de operaciones ya maduras con costos al 150 %, contraídos hacia cero. Los modelos logístico y árbol de 1.2 usan ventanas cronológicas de ajuste y calibración. También se comparó la regla técnica del S&P con contracción por régimen/sesión en ventanas expansivas y de 90 días. La comparación empareja las oportunidades, incluidos los beneficios descartados y las pérdidas evitadas antes de asignar el capital.",
+         grid(pd.read_json(OUT/"selectors_1.json").query("capital<10000")[["policy","portfolio_net","closes","r_per_opportunity","r_per_accepted","avoided_loss_r","forgone_profit_r"]]),
+         "Monte Carlo usa 10.000 sorteos circulares de bloques de siete días calendario y la semilla 120312. Cada remuestreo usa los mismos días para las dos carteras. La distribución resume flujos diarios realizados condicionados a las operaciones observadas. El drawdown de la tabla proviene del replay de ticks; las simulaciones no regeneran el libro intradía. Los 6 % son un umbral de bloqueo. El precio puede cruzarlo entre observaciones.",
+         "Se conservó la auditoría de procedencia de Q1–Q2. NanoJev/SLM y sus datos derivados del resultado quedan excluidos. Los pesos antiguos de XGBoost, GRU, Kev, Kronos y seis velas carecen de una cadena de evidencia compatible con estas señales y fechas. La referencia contextual, la logística y el árbol conservan su registro Champion–Challenger en 1.3. El nuevo estimador 2.0 conserva el hash del entrenamiento inicial y el número de resultados prospectivos maduros utilizados en cada predicción. Su recomendación es consultiva.",
+         "## Segundo período con ticks MT5",grid(ext_table),
+         "Octubre y noviembre de 2026, cuenta individual de 7.980,61 USD por brazo, apreciación de costos con la convención de 1.3 y revalidación del lote mínimo. USDJPY produjo 15 operaciones a costo base, tras 19 señales. El resultado de octubre–noviembre es temporalmente posterior al ajuste en septiembre. Se reutilizaron resultados de otros estudios de Quantum y especificaciones de contrato actuales; no se puede acreditar independencia total del período. Este ensayo individual tampoco mide el desplazamiento de B1 durante esos dos meses.",
+         "## Mercados, calidad y régimen",
+         "El catálogo de MT5 devolvió 729 símbolos. Se analizaron 20 contratos de índices, divisas, metales y energías, incluidos 12 adicionales. Se midieron tres ventanas de ticks de 30 minutos y hasta 30 días de H1, costos observables, margen, correlaciones sobre retornos horarios simultáneos y riesgo aproximado de un stop de 1,25 rangos horarios al lote mínimo. Se recuperó la muestra H1 de AUDUSD en la segunda consulta. Se incluyen comisiones y fees observados por lote ejecutado cuando MT5 retornó deals del mismo símbolo en los últimos 90 días. Los horarios del CSV describen presencia observada de cotizaciones. Pueden variar en festivos. La comisión real depende de deals confirmados. Se estresaron los costos modelados sin atribuirles precisión de tarifa real.",
+         "Los retornos horarios del US Small Cap y del US SP 500 tuvieron correlación aproximada de 0,83. US Oil mostró cerca de cero frente al S&P, pero solo ganó 2,93 USD en la prueba posterior y pasó a pérdida con costos dobles. Diversificación de precio por sí sola no garantizó contribución económica.",
+         "En USDJPY/Tokio, el subgrupo de tendencia bajista con expansión alta tuvo nueve oportunidades con +0,89R netas en promedio; el lateral de alta volatilidad tuvo siete con −0,30R. En ambos hubo movimiento, pero el segundo tuvo menor excursión favorable y mayor excursión adversa. Es una asociación retrospectiva con pocos casos. No se añadió un filtro a posteriori.",
+         "## Reglas, datos y operación",
+         "Las señales heredadas usan 1,25 ATR de stop, 1,5R de objetivo y cuatro horas de plazo. Los brazos nuevos de velocidad M5, fuerza relativa M15 y pullback H1 usan stop de 1,25 ATR, objetivo de 1,5R y plazo de dos horas. La velocidad M5 exige impulso, aumento de actividad de ticks y spread compatible. La fuerza relativa exige alineación con H1 frente al índice par. El pullback H1 exige recuperación de la media en dirección de H4. La expansión japonesa conserva la regla original y restringe la sesión. El reloj de sesión usa zonas IANA: Tokio 09–15, Londres 08–16 y ventana operativa de Nueva York 09–16 local, que incluye media hora previa a la apertura bursátil. La ventana de solapamiento tiene prioridad. La ausencia de ticks impide el llenado. Se usa actividad de cotizaciones, sin inferir profundidad ni volumen institucional.",
+         "El histórico 1.3 agrupa ticks con el mismo milisegundo y aplica el modelo de spread, comisión, deslizamiento y financiación del archivo. El observador prospectivo conserva el orden nativo de MT5. Los resultados reales dependen de precio directo válido, margen y orden confirmada. La cartera amplia adicional es un ensayo de sensibilidad, no nueve estrategias aprobadas.",
+         "El observador 2.0 usa SQLite propio, decisiones inmutables, hash de referencia, marcas de adquisición y sellado, evaluación del presupuesto y costos previos. Consulta en lectura el libro 1.3. No tiene transporte de órdenes. Las posiciones hipotéticas y los contrafactuales se etiquetan por separado de los deals demo. El panel se regenera cada minuto. El supervisor tiene bloqueo de instancia y arranque al iniciar sesión. Para detener únicamente 2.0, crear el archivo vacío evolution20/results/stop.request. Para mantener el rollback operativo basta conservar 1.3 como único ejecutor.",
+         "## Archivos", "[Dashboard](results/dashboard.html) · [Ranking](results/ranking.csv) · [Frecuencia](results/frequency.csv) · [Diagnóstico por contexto](results/opportunity_diagnostics.csv) · [Universo](results/universe.csv) · [Correlaciones](results/correlations.csv) · [Ensayo posterior](results/external_ticks.json) · [Comprobación USDJPY](results/pilot_preflight.json) · [Versiones y hashes](results/manifest.json)"]
+    (OUT.parent/"INFORME_2_0.md").write_text("\n\n".join(txt)+"\n",encoding="utf8")
+if __name__=="__main__":build()

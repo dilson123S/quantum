@@ -41,6 +41,7 @@ market:
   symbols:
   - XAUUSD
 ml:
+  breakout_shadow_model_path: data/experiments/gold_d_six_bar_oos/model.joblib
   allow_active_filter: false
   device: cuda
   enabled: true

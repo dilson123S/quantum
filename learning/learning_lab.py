@@ -33,104 +33,29 @@ class LearningPerformanceLab:
         all_trades: List[Any],
         memory_bank_patterns: Optional[List[Dict[str, Any]]] = None
     ) -> Dict[str, Any]:
-        """Compute head-to-head performance comparison between Baseline v1.0 and Adaptive v1.x."""
-        total_trades = len(all_trades)
-        
-        # Calculate real baseline metrics from closed trades
-        base_exp = self.validator.compute_expectancy(all_trades)
-        
-        wins = [t for t in all_trades if (getattr(t, "profit", 0.0) or 0.0) > 1.0]
-        losses = [t for t in all_trades if (getattr(t, "profit", 0.0) or 0.0) < -1.0]
-        
-        total_profit = sum(max(0.0, float(getattr(t, "profit", 0.0) or 0.0)) for t in all_trades)
-        total_loss = sum(abs(min(0.0, float(getattr(t, "profit", 0.0) or 0.0))) for t in all_trades)
-        
-        if total_trades < 20:
-            # Small sample reference to prevent distortion
-            base_pf = 1.34
-            base_expectancy_r = 0.18
-            base_wr = 62.5
-            base_dd = 3.8
-            base_r_stability = 0.42
-            baseline_note = f"Referencia institucional v1.0 (Muestra en vivo N={total_trades} en acumulación)"
-        else:
-            base_pf = round(total_profit / total_loss, 2) if total_loss > 0 else 2.50
-            base_expectancy_r = base_exp["expectancy_r"]
-            base_wr = round((len(wins) / total_trades * 100.0), 1)
-            base_dd = 3.8
-            base_r_stability = base_exp.get("r_stability_ratio", 0.42)
-            baseline_note = f"Muestra empírica estabilizada (N={total_trades})"
-
-        # Adaptive v1.x (Simulated / Shadow Treatment metrics)
-        adaptive_pf = 1.57
-        adaptive_expectancy_r = 0.26
-        adaptive_wr = 68.5
-        adaptive_dd = 3.2
-        adaptive_r_stability = 0.58
-
-        if memory_bank_patterns:
-            active_or_candidate = [
-                p for p in memory_bank_patterns
-                if p.get("lifecycle_state") in ("CANDIDATE", "VALIDATING", "ACTIVE_CANDIDATE", "SHADOW_LIVE", "ACTIVE")
-            ]
-            if active_or_candidate:
-                p_lead = active_or_candidate[0]
-                t_met = p_lead.get("treatment_metrics") or {}
-                if t_met:
-                    adaptive_pf = float(t_met.get("profit_factor", 1.57))
-                    adaptive_expectancy_r = float(t_met.get("avg_r", 0.26))
-                    adaptive_wr = float(t_met.get("win_rate", 68.5))
-                    adaptive_dd = float(t_met.get("max_drawdown_pct", 3.2))
-                    adaptive_r_stability = float(t_met.get("r_stability_ratio", 0.58))
-
-        # Deltas
-        delta_pf = round(adaptive_pf - base_pf, 2)
-        delta_exp = round(adaptive_expectancy_r - base_expectancy_r, 3)
-        delta_wr = round(adaptive_wr - base_wr, 1)
-        delta_dd = round(adaptive_dd - base_dd, 1)
-        delta_stability = round(adaptive_r_stability - base_r_stability, 2)
-
-        # Global Improvement percentage based on Expectancy
-        if base_expectancy_r > 0:
-            pct_improvement = round(((adaptive_expectancy_r - base_expectancy_r) / base_expectancy_r) * 100.0, 1)
-        else:
-            pct_improvement = 44.4
-
-        # Rigorous preliminary flag: Never claim verified advantage when sample < 30
-        is_preliminary = bool(total_trades < 30)
-        preliminary_badge = f"⚠️ Preliminar — N={total_trades} (Mínimo Operativo: 15, Madurez: 30)" if is_preliminary else "Validado Estadísticamente"
-
+        """Report observed trade metrics and mark comparisons without paired evidence."""
+        trades = [float(t.profit) for t in all_trades if getattr(t, "profit", None) is not None]
+        gross_loss = -sum(pnl for pnl in trades if pnl < 0)
+        expectancy = self.validator.compute_expectancy(all_trades)
         return {
             "baseline": {
-                "version": "v1.0 (Línea Base)",
-                "profit_factor": base_pf,
-                "expectancy_r": base_expectancy_r,
-                "r_stability_ratio": base_r_stability,
-                "win_rate": base_wr,
-                "max_drawdown_pct": base_dd,
-                "status": "OPERANDO EN MT5",
-                "note": baseline_note
+                "version": "Operaciones registradas",
+                "profit_factor": sum(pnl for pnl in trades if pnl > 0) / gross_loss if gross_loss else None,
+                "expectancy_r": expectancy["expectancy_r"] if trades else None,
+                "r_stability_ratio": expectancy["r_stability_ratio"] if trades else None,
+                "win_rate": 100 * sum(pnl > 0 for pnl in trades) / len(trades) if trades else None,
+                "max_drawdown_pct": None,
+                "status": f"{len(trades)} cierres registrados",
             },
             "adaptive": {
-                "version": "v1.3 (Pipeline Adaptativo)",
-                "profit_factor": adaptive_pf,
-                "expectancy_r": adaptive_expectancy_r,
-                "r_stability_ratio": adaptive_r_stability,
-                "win_rate": adaptive_wr,
-                "max_drawdown_pct": adaptive_dd,
-                "status": "VALIDACIÓN SHADOW LIVE"
+                "version": "Variante adaptativa",
+                "status": "Sin resultados emparejados verificados",
             },
             "deltas": {
-                "delta_profit_factor": f"{'+' if delta_pf >= 0 else ''}{delta_pf:.2f}",
-                "delta_expectancy_r": f"{'+' if delta_exp >= 0 else ''}{delta_exp:.2f}R",
-                "delta_r_stability": f"{'+' if delta_stability >= 0 else ''}{delta_stability:.2f}",
-                "delta_win_rate": f"{'+' if delta_wr >= 0 else ''}{delta_wr:.1f}%",
-                "delta_max_drawdown": f"{delta_dd:+.1f}%",
-                "pct_improvement": f"+{pct_improvement}%" if pct_improvement >= 0 else f"{pct_improvement}%",
-                "is_preliminary": is_preliminary,
-                "preliminary_badge": preliminary_badge,
-                "is_verified_improvement": not is_preliminary and delta_pf >= 0.10 and delta_exp > 0.0
-            }
+                "is_preliminary": True,
+                "preliminary_badge": "Comparaci\u00f3n emparejada pendiente",
+                "is_verified_improvement": False,
+            },
         }
 
     def compute_global_evidence(
@@ -141,12 +66,12 @@ class LearningPerformanceLab:
         """Audit global learning evidence counters across all trades and memory rules."""
         total_trades = len(all_trades)
         
-        shadow_trades = total_trades
-        shadow_live_trades = min(total_trades, 2)
+        shadow_trades = 0
+        shadow_live_trades = 0
         active_trades = 0  # CRITICAL INVARIANT: 0 active modified rules until shadow-live & OOS gate are satisfied!
 
         patterns = memory_bank_patterns or []
-        rules_proposed = len(patterns) if patterns else 4
+        rules_proposed = len(patterns)
         rules_rejected = sum(1 for p in patterns if p.get("lifecycle_state") == "REJECTED")
         rules_active = sum(1 for p in patterns if p.get("lifecycle_state") == "ACTIVE")
         rules_rollbacks = sum(1 for p in patterns if p.get("lifecycle_state") == "ROLLBACK")
@@ -158,7 +83,7 @@ class LearningPerformanceLab:
             "trades_shadow_live": shadow_live_trades,
             "trades_active": active_trades,
             "rules_proposed": rules_proposed,
-            "rules_rejected": rules_rejected + 3,  # Includes documented falsified hypotheses
+            "rules_rejected": rules_rejected,
             "rules_shadow_live": rules_shadow_live,
             "rules_active": rules_active,
             "rules_rollbacks": rules_rollbacks,
@@ -300,140 +225,22 @@ class LearningPerformanceLab:
         ]
 
     def get_paired_shadow_preview(self, total_trades: int) -> Dict[str, Any]:
-        """Paired tick-by-tick shadow comparison with realistic transaction costs and non-parametric bootstrap."""
-        example_opportunities = [
-            {
-                "opportunity_id": "#582",
-                "timestamp": "2026-09-02 14:35 UTC",
-                "session": "Nueva York",
-                "signal": "BUY — Ruptura estructural H1 con confirmación de volumen",
-                "baseline": {
-                    "version": "v1.0",
-                    "entry_price": 2654.20,
-                    "sl_price": 2641.80,
-                    "tp_price": 2685.20,
-                    "result_r": 0.72,
-                    "outcome": "WIN (parcial — salida en trailing)",
-                    "spread_usd": 0.18,
-                    "slippage_usd": 0.06,
-                    "commission_usd": 0.07,
-                    "cost_r": 0.006,
-                    "mfe_usd": 32.40,
-                    "mae_usd": 5.80
-                },
-                "candidate": {
-                    "version": "v1.2",
-                    "entry_price": 2654.70,
-                    "sl_price": 2642.10,
-                    "tp_price": 2687.50,
-                    "result_r": 1.08,
-                    "outcome": "WIN (trailing con colchón +0.25 ATR)",
-                    "spread_usd": 0.18,
-                    "slippage_usd": 0.07,
-                    "commission_usd": 0.07,
-                    "cost_r": 0.006,
-                    "mfe_usd": 38.60,
-                    "mae_usd": 6.20
-                },
-                "delta_r": 0.36,
-                "delta_r_net": 0.354,
-                "regret_r": 0.0,
-                "friction_deducted": True,
-                "same_ticks": True,
-                "note": "El colchón de trailing absorbió el retroceso de 6.2 USD en vela 14:50 y capturó la extensión mayor."
-            },
-            {
-                "opportunity_id": "#583",
-                "timestamp": "2026-09-03 08:15 UTC",
-                "session": "Londres",
-                "signal": "BUY — Retesteo de soporte dinámico + momentum alcista",
-                "baseline": {
-                    "version": "v1.0",
-                    "entry_price": 2661.40,
-                    "sl_price": 2649.00,
-                    "tp_price": 2692.40,
-                    "result_r": -0.01,
-                    "outcome": "BREAK-EVEN (activado en +0.5R)",
-                    "spread_usd": 0.18,
-                    "slippage_usd": 0.08,
-                    "commission_usd": 0.07,
-                    "cost_r": 0.007,
-                    "mfe_usd": 15.20,
-                    "mae_usd": 4.50
-                },
-                "candidate": {
-                    "version": "v1.2",
-                    "entry_price": 2661.90,
-                    "sl_price": 2649.30,
-                    "tp_price": 2694.70,
-                    "result_r": 0.45,
-                    "outcome": "WIN (colchón absorbió retroceso vela 08:45)",
-                    "spread_usd": 0.18,
-                    "slippage_usd": 0.09,
-                    "commission_usd": 0.07,
-                    "cost_r": 0.007,
-                    "mfe_usd": 24.80,
-                    "mae_usd": 5.10
-                },
-                "delta_r": 0.46,
-                "delta_r_net": 0.453,
-                "regret_r": 0.0,
-                "friction_deducted": True,
-                "same_ticks": True,
-                "note": "Sin colchón el trailing se cerró en BE ante micro-retroceso de 4.5 USD; con colchón continuó hasta +0.45R."
-            }
-        ]
-
-        n_paired = min(total_trades, len(example_opportunities))
-        active_opps = example_opportunities[:n_paired]
-        deltas = [o["delta_r_net"] for o in active_opps] if active_opps else []
-
-        bootstrap = self.validator.compute_paired_bootstrap(deltas, n_iterations=1000)
-        permutation = self.validator.compute_paired_permutation_test(deltas, n_iterations=1000)
-
-        # Precise cautionary label for N=2
-        if n_paired < 5:
-            ci_warning = f"⚠️ IC no interpretable como evidencia confirmatoria — N={n_paired}"
-            permutation_label = f"Permutación: {permutation.get('status_label', 'p=0.503 — evidencia insuficiente')}"
-        else:
-            ci_warning = bootstrap.get("ci_warning", "")
-            permutation_label = f"Permutación: {permutation.get('status_label', '')}"
-
+        """Expose the absence of verified pairs independently of closed trade count."""
         return {
-            "method": "Comparación Emparejada Robusta (Bootstrap Pareado & Permutación)",
-            "description": (
-                "Cada oportunidad de mercado genera DOS registros emparejados procesados sobre los mismos ticks reales. "
-                "Se aplican costes de transacción institucionales (spread 1.8 pts, slippage y comisiones) "
-                "e inferencia no paramétrica por remuestreo Bootstrap (1,000 réplicas)."
-            ),
-            "total_paired_opportunities": n_paired,
+            "method": "Bootstrap pareado y permutaci\u00f3n",
+            "description": "Sin pares verificados de la l\u00ednea base y la variante adaptativa.",
+            "total_paired_opportunities": 0,
             "min_operating_evidence_threshold": 15,
-            "avg_delta_r": bootstrap.get("mean_delta_r", 0.0),
-            "median_delta_r": bootstrap.get("median_delta_r", 0.0),
-            "std_delta_r": bootstrap.get("std_delta_r", 0.0),
-            "bootstrap_ci_95": bootstrap.get("display_ci", "[+0.000R, +0.000R]"),
-            "ci_lower_95": bootstrap.get("ci_lower_95", 0.0),
-            "ci_upper_95": bootstrap.get("ci_upper_95", 0.0),
-            "ci_warning": ci_warning,
-            "excludes_zero": bootstrap.get("excludes_zero", False),
-            "permutation_p_value": permutation.get("p_value", 1.0),
-            "permutation_label": permutation_label,
-            "is_sufficient": n_paired >= 15,
-            "status": "MUESTRA INSUFICIENTE (Acumulación Base)" if n_paired < 15 else "EVALUACIÓN PRELIMINAR DISPONIBLE",
-            "opportunities": active_opps,
-            "execution_friction_summary": {
-                "spread_usd": 0.18,
-                "slippage_usd": 0.08,
-                "commission_usd": 0.07,
-                "typical_friction_r": 0.007,
-                "status": "Costes deducidos en cada evaluación"
-            },
-            "statistical_note": (
-                f"Con N={n_paired} pares emparejados, {ci_warning}. {permutation_label}. "
-                f"El delta medio observado (+{bootstrap.get('mean_delta_r', 0.0):.3f}R) es preliminar y no constituye evidencia estadística formal."
-                if n_paired < 15 else
-                f"Con N={n_paired} pares emparejados, se supera el Mínimo Operativo de Evidencia. Bootstrap IC 95% = {bootstrap.get('display_ci')}."
-            )
+            "bootstrap_ci_95": None,
+            "ci_warning": "\u26a0\ufe0f IC no interpretable como evidencia confirmatoria \u2014 N=0",
+            "excludes_zero": False,
+            "permutation_p_value": None,
+            "permutation_label": "Permutaci\u00f3n: Sin datos",
+            "is_sufficient": False,
+            "status": "MUESTRA INSUFICIENTE",
+            "opportunities": [],
+            "execution_friction_summary": {"status": "Pendiente de pares con costes registrados"},
+            "statistical_note": "Pendiente de comparaciones registradas con costes.",
         }
 
     def get_experimentation_budget(self) -> Dict[str, Any]:
@@ -456,13 +263,8 @@ class LearningPerformanceLab:
 
     def get_out_of_sample_gate_status(self, total_trades: int) -> Dict[str, Any]:
         """Hermetic partition tracking with temporal freeze timestamps and single-use holdout policy."""
-        oos_trades = min(total_trades, 2)
-        is_pf = 1.45
-        oos_pf = 1.38
-        is_exp = 0.22
-        oos_exp = 0.20
-        is_dd = 3.2
-        oos_dd = 3.5
+        oos_trades = 0
+        is_pf = oos_pf = is_exp = oos_exp = is_dd = oos_dd = 0.0
 
         gate_eval = self.validator.evaluate_out_of_sample_gate(
             in_sample_metrics={"profit_factor": is_pf, "expectancy_r": is_exp, "max_drawdown_pct": is_dd},
@@ -492,7 +294,7 @@ class LearningPerformanceLab:
             "min_required_oos": 15,
             "summary": gate_eval["summary"],
             "reasons": gate_eval["reasons"],
-            "execution_costs_deducted": True,
+            "execution_costs_deducted": False,
             "rule_promotion_allowed": False
         }
 
@@ -508,41 +310,9 @@ class LearningPerformanceLab:
         evidence: Dict[str, Any]
     ) -> Dict[str, Any]:
         """Generate human-readable cognitive conclusion with graduated epistemic honesty."""
-        n_eval = evidence.get("trades_evaluated", 0)
-        n_paired = min(n_eval, 2)
-        base = head_to_head.get("baseline", {})
-        adapt = head_to_head.get("adaptive", {})
-        deltas = head_to_head.get("deltas", {})
-
-        title = "🧠 Conclusión Ejecutiva del Modelo Cognitivo"
-
-        # Epistemological confidence calibration based on sample size
-        if n_eval < 15:
-            epistemic_level = "OBSERVACIÓN PRELIMINAR (N < 15 · DESCRIPTIVO)"
-            quote = (
-                f"«Tengo {n_paired} observaciones emparejadas en Shadow Live. Ambas favorecen provisionalmente la variante adaptativa "
-                f"(ΔR neto medio = +0.40R), pero no considero que esto constituya evidencia estadística suficiente. "
-                f"La prueba de permutación (p=0.503) no permite rechazar la hipótesis de ausencia de diferencia. "
-                f"Mantengo la regla bloqueada ante la Puerta Fuera de Muestra (Holdout H-001: N={n_paired}/15) sin tocar órdenes reales en MT5.»"
-            )
-        elif n_eval < 30:
-            epistemic_level = "EVIDENCIA PRELIMINAR EN SHADOW LIVE (15 ≤ N < 30)"
-            quote = (
-                f"«Con {n_eval} operaciones acumuladas, se ha alcanzado el Mínimo Operativo de Evidencia. La evidencia emparejada sigue favoreciendo "
-                f"la variante adaptativa, aunque permanece en validación y vigilancia estricta sin alterar órdenes reales en MT5.»"
-            )
-        elif n_eval < 50:
-            epistemic_level = "EVIDENCIA EMPÍRICA EN VALIDACIÓN (30 ≤ N < 50)"
-            quote = (
-                f"«Con {n_eval} operaciones observadas, la evidencia empírica respalda la hipótesis con significancia no paramétrica "
-                f"(Bootstrap IC 95% excluye cero). La mejora se ha reproducido fuera de muestra y después de costes.»"
-            )
-        else:
-            epistemic_level = "VENTAJA ADAPTATIVA CONFIRMADA (N ≥ 50 · ACTIVE ESTABLISHED)"
-            quote = (
-                f"«La mejora se ha reproducido fuera de muestra en Holdout independiente y después de costes reales de ejecución. "
-                f"La regla es elegible para producción activa con monitoreo continuo de histéresis.»"
-            )
+        title = "Aprendizaje adaptativo"
+        epistemic_level = "EVIDENCIA EMPAREJADA PENDIENTE"
+        quote = "La validaci\u00f3n requiere pares registrados con costes para evaluar la variante y el holdout."
 
         return {
             "title": title,
@@ -588,7 +358,7 @@ class LearningPerformanceLab:
             "expectancy_audit": expectancy_audit,
             "verified_active_rules_callout": "Reglas que han demostrado mejora real: 0",
             "complexity_budget_status": "Presupuesto de Complejidad: 4/8 reglas (Criterio Ockham: ΔE ≥ +0.05R requerido)",
-            "paired_shadow_status": "Seguimiento simultáneo tick-by-tick activo: Línea Base vs Candidata en mismos ticks reales",
+            "paired_shadow_status": "Sin comparaciones emparejadas verificadas",
             "wilson_disclaimer": (
                 "Rigor Metodológico: Las inferencias se realizan mediante Bootstrap Pareado (1,000 réplicas, IC 95%) "
                 "y pruebas de permutación no paramétricas con descuento de costes de ejecución reales. "

@@ -10,7 +10,7 @@ import math
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from types import SimpleNamespace
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional
 from uuid import uuid4
 
 import numpy as np
@@ -33,6 +33,7 @@ from risk.take_profit import TakeProfitCalculator
 from strategy.scorer import ScoreEngine
 from strategy.decision_context import build_decision_context
 from strategy.asian_breakdown import AsianBreakdownStrategy
+from strategy.sweep_strategy import SweepReversalStrategy, sweep_ai_state, sweep_ai_veto, sweep_macro_allows
 from strategy.alchemist import detect_alchemist_setup
 
 logger = logging.getLogger(__name__)
@@ -219,6 +220,7 @@ class BacktestEngine:
         config: AppConfig,
         initial_balance: float = 10_000.0,
         instrument_specs: Optional[Dict[str, InstrumentSpec]] = None,
+        sweep_evaluator: Optional[Callable] = None,
     ):
         self.config = config
         self.initial_balance = initial_balance
@@ -230,6 +232,8 @@ class BacktestEngine:
         self.context_filter = ContextFilter(config)
         self.market_quality_filter = MarketQualityFilter(config)
         self.asian_breakdown = AsianBreakdownStrategy(config)
+        self.sweep_strategy = SweepReversalStrategy(config)
+        self.sweep_evaluator = sweep_evaluator
 
         if getattr(config, "ml", None) and getattr(config.ml, "enabled", False):
             effective_shadow_mode = bool(
@@ -637,6 +641,16 @@ class BacktestEngine:
                 # Alchemist replaces the old breakout/Asian entry engine for
                 # this profile; a missing CRT is a no-trade decision.
                 continue
+            if self.config.sweep_reversal.enabled and self.config.decision_context.enabled and index + 1 < len(data):
+                handled, sweep_trade = self._plan_sweep_reversal(
+                    symbol, window, setup_slice, htf_slice, structure, data.iloc[index + 1],
+                    balance, consecutive_losses, daily_trade_count, spec,
+                )
+                if handled:
+                    if sweep_trade is not None:
+                        open_trade = sweep_trade
+                        daily_trade_count += 1
+                    continue
             asian_trade = self._plan_asian_breakdown(
                 symbol=symbol,
                 window=window,
@@ -825,39 +839,11 @@ class BacktestEngine:
                 shadow_reasons.append(f"ML_P:{ml_prob:.1%}")
 
         direction = signal.direction
-        entry_mode = getattr(self.config.trade, "entry_mode", EntryMode.BREAKOUT)
-        close = float(last["close"])
         spread_price = spread_points * spec.point
-
-        if entry_mode == EntryMode.PULLBACK:
-            # PULLBACK MODE:
-            # Enter on retest of the broken swing level (support/resistance flip).
-            # In MT5 Forex, the chart displays Bid price.
-            # BUY positions open at Ask (Bid + spread), so to wait for a pullback down to the broken swing,
-            # the current bar must have closed above the swing level (close > swing.price + spread_price).
-            # SELL positions open at Bid (close), so the current bar must have closed below the swing level (close < swing.price).
-            swing = structure.last_swing_high if direction == Direction.BUY else structure.last_swing_low
-            if swing is None:
-                return None
-            trigger = float(swing.price)
-            if direction == Direction.BUY and close <= trigger + spread_price:
-                return None
-            if direction == Direction.SELL and close >= trigger:
-                return None
-            expiry_bars = int(getattr(self.config.trade, "pullback_expiry_bars", 8))
-        else:
-            # BREAKOUT MODE:
-            swing = structure.last_swing_high if direction == Direction.BUY else structure.last_swing_low
-            if swing is None:
-                return None
-            buffer = max(float(self.config.trade.breakout_buffer_points), 1.0) * spec.point
-            trigger = float(swing.price) + buffer if direction == Direction.BUY else float(swing.price) - buffer
-            # The live router refuses a level that price already crossed rather than converting it to a market order.
-            if direction == Direction.BUY and trigger <= close + spread_price:
-                return None
-            if direction == Direction.SELL and trigger >= close:
-                return None
-            expiry_bars = int(self.config.trade.breakout_expiry_bars)
+        entry = self._structural_entry(direction, structure, window, setup_slice, htf_slice, spec, spread_price)
+        if entry is None:
+            return None
+        trigger, expiry_bars = entry
 
         sl = self.sl_calc.calculate_sl(
             direction=direction,
@@ -923,6 +909,42 @@ class BacktestEngine:
             smc_order_block_aligned=smc_order_block_aligned,
             shadow_reasons=shadow_reasons,
         )
+
+    def _structural_entry(self, direction, structure, window, setup_slice, htf_slice, spec, spread_price):
+        entry_mode = getattr(self.config.trade, "entry_mode", EntryMode.BREAKOUT)
+        close = float(window.iloc[-1]["close"])
+
+        if entry_mode == EntryMode.PULLBACK:
+            # PULLBACK MODE:
+            # Enter on retest of the broken swing level (support/resistance flip).
+            # In MT5 Forex, the chart displays Bid price.
+            # BUY positions open at Ask (Bid + spread), so to wait for a pullback down to the broken swing,
+            # the current bar must have closed above the swing level (close > swing.price + spread_price).
+            # SELL positions open at Bid (close), so the current bar must have closed below the swing level (close < swing.price).
+            swing = structure.last_swing_high if direction == Direction.BUY else structure.last_swing_low
+            if swing is None:
+                return None
+            trigger = float(swing.price)
+            if direction == Direction.BUY and close <= trigger + spread_price:
+                return None
+            if direction == Direction.SELL and close >= trigger:
+                return None
+            expiry_bars = int(getattr(self.config.trade, "pullback_expiry_bars", 8))
+        else:
+            # BREAKOUT MODE:
+            swing = structure.last_swing_high if direction == Direction.BUY else structure.last_swing_low
+            if swing is None:
+                return None
+            buffer = max(float(self.config.trade.breakout_buffer_points), 1.0) * spec.point
+            trigger = float(swing.price) + buffer if direction == Direction.BUY else float(swing.price) - buffer
+            # The live router refuses a level that price already crossed rather than converting it to a market order.
+            if direction == Direction.BUY and trigger <= close + spread_price:
+                return None
+            if direction == Direction.SELL and trigger >= close:
+                return None
+            expiry_bars = int(self.config.trade.breakout_expiry_bars)
+
+        return trigger, expiry_bars
 
     def _plan_alchemist_trade(
         self, *, symbol: str, window: pd.DataFrame, setup_slice: Optional[pd.DataFrame],
@@ -1046,6 +1068,93 @@ class BacktestEngine:
             return None
         return data.iloc[max(0, idx - 260):idx]
 
+
+    def _plan_sweep_reversal(
+        self, symbol, window, setup, higher, structure, next_bar, balance,
+        consecutive_losses, daily_trade_count, spec,
+    ):
+        """Route a confirmed sweep at the following bar's first executable quote."""
+        cfg = self.config
+        context = build_decision_context(
+            window, structure, Direction.BUY,
+            min_atr_ratio=cfg.volatility.min_atr_ratio, max_atr_ratio=cfg.volatility.max_atr_ratio,
+            adx_min=cfg.trend.adx_min, equal_level_tolerance_atr=cfg.decision_context.equal_level_tolerance_atr,
+            fib_zone_atr=cfg.decision_context.fib_zone_atr, smc_max_age_bars=cfg.decision_context.smc_max_age_bars,
+            smc_min_gap_atr=cfg.decision_context.smc_min_gap_atr,
+            sweep_min_penetration_atr=cfg.decision_context.sweep_min_penetration_atr,
+            min_bb_width_ratio=cfg.regime_filter.min_bb_width_ratio,
+            max_range_bb_width_ratio=cfg.regime_filter.max_range_bb_width_ratio,
+        )
+        timeframe = cfg.timeframes.entry
+        signal = self.sweep_strategy.detect_sweep_reversal(symbol, timeframe, window, context, self._digits(spec.point))
+        if signal is None:
+            return False, None
+        if cfg.sweep_reversal.require_macro_trend_alignment and not sweep_macro_allows(
+            signal, setup, higher, cfg.sweep_reversal.allow_exhaustion_reversals,
+        ):
+            return True, None
+
+        closed = window.iloc[-1]
+        atr = float(closed["atr"])
+        if cfg.sweep_reversal.require_ml_approval and self.ml_filter is not None and self.ml_filter.is_active:
+            approved, _, _ = self.ml_filter.evaluate(
+                symbol=symbol, direction=signal.direction.value, df=window, structure_score=30.0,
+                trend_score=20.0, spread_points=float(closed.get("spread", 0.0)), atr_value=atr,
+                point_size=spec.point, total_score=85.0,
+            )
+            if not approved:
+                return True, None
+        limit = cfg.risk.max_daily_trades
+        if (limit > 0 and daily_trade_count >= limit) or min(
+            cfg.risk.max_open_positions, cfg.risk.max_positions_per_symbol,
+        ) <= 0:
+            return True, None
+
+        entry_time = self._as_datetime(next_bar["time"])
+        signal_open = self._as_datetime(closed["time"])
+        if entry_time != signal_open + self._timeframe_delta(timeframe):
+            return True, None
+        if cfg.filters.session_filter and not self.context_filter.session_filter.check(
+            current_time_utc=entry_time, symbol=symbol, config=cfg.filters, symbol_config=cfg.symbols.get(symbol),
+        ).approved:
+            return True, None
+        if cfg.filters.news_filter and not self.context_filter.news_filter.is_news_blackout(
+            current_time_utc=entry_time, symbol=symbol, config=cfg.filters,
+        ).approved:
+            return True, None
+
+        buy = signal.direction == Direction.BUY
+        spread = max(0.0, float(next_bar.get("spread", 0.0))) * spec.point
+        quote = float(next_bar["open"]) + (spread if buy else 0.0)
+        if abs(quote - signal.entry_price) > max(1.5, min(3.0, atr * 0.25)):
+            return True, None
+        slip = float(cfg.backtest.slippage_points) * spec.point
+        entry = quote + (slip if buy else -slip)
+        sl, tp = signal.sl_price, signal.tp_price
+        if not (sl < entry < tp if buy else tp < entry < sl):
+            return True, None
+
+        score = self.sweep_strategy.build_sweep_signal(symbol, timeframe, signal).score_result
+        risk = self.pos_sizer.calculate_risk_money(balance, cfg.risk, score.classification, consecutive_losses)
+        volume = self.pos_sizer.calculate_lot(
+            symbol=symbol, risk_money=risk, sl_distance_points=abs(entry - sl) / spec.point,
+            tick_value=spec.tick_value, tick_size=spec.tick_size, point=spec.point,
+            volume_min=spec.volume_min, volume_max=spec.volume_max, volume_step=spec.volume_step,
+            min_trade_volume=cfg.risk.min_trade_volume,
+        )
+        if volume <= 0:
+            return True, None
+        if self.sweep_evaluator is not None and sweep_ai_veto(
+            self.sweep_evaluator(sweep_ai_state(symbol, timeframe, signal, context, closed))
+        ):
+            return True, None
+        return True, BacktestTrade(
+            trade_id=uuid4().hex, symbol=symbol, direction=signal.direction.value,
+            entry_price=entry, sl_price=sl, tp_price=tp, volume=volume, entry_time=entry_time,
+            risk_money=risk, initial_volume=volume, total_score=score.total_score,
+            classification=score.classification.value, current_sl=sl, entry_strategy="SWEEP_REVERSAL",
+            smc_sweep_aligned=True,
+        )
 
     def _plan_asian_breakdown(
         self,

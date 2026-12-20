@@ -1,0 +1,9 @@
+use nanojev_geometry::{invalidation::*,target_engine::*,geometry::*};
+#[test]fn buy(){assert_eq!(structural(91.,100.,1.,3.,10.,0.),Ok(88.))}
+#[test]fn sell(){assert_eq!(structural(109.,100.,-1.,3.,10.,0.),Ok(112.))}
+#[test]fn missing(){assert!(structural(f64::NAN,100.,1.,1.,10.,0.).is_err())}
+#[test]fn wrong(){assert!(structural(109.,100.,1.,1.,10.,0.).is_err())}
+#[test]fn rounding(){assert_eq!(structural(90.5,100.,1.,2.,10.,0.),Ok(88.));assert_eq!(structural(109.5,100.,-1.,2.,10.,0.),Ok(112.))}
+#[test]fn uncut(){assert!(structural(60.,100.,1.,1.,10.,0.).is_err());assert_eq!(structural(91.,100.,1.,0.,10.,10.),Ok(90.))}
+#[test]fn target_level(){assert_eq!(target(100.,-1.,10.,"T3",85.,90.5,10.),Some(92.));assert_eq!(target(100.,1.,10.,"T3",115.,100.1,10.),None)}
+#[test]fn first_trade(){assert_eq!(g0(730147.,-1.,1044.531089024324),(731192.,728579.))}

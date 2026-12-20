@@ -68,12 +68,12 @@ def test_market_quality_filter_never_enforces_a_shadow_rule():
     shadow_config = AppConfig(regime_filter=RegimeFilterConfig(enabled=True, shadow_mode=True))
     shadow = MarketQualityFilter(shadow_config).assess(context, Direction.BUY)
     assert shadow.approved is True
-    assert shadow.shadow_reasons == ["REGIME_RANGING"]
+    assert shadow.shadow_reasons == ["REGIME_RANGING_LOW_ADX_0.0"]
 
     active_config = AppConfig(regime_filter=RegimeFilterConfig(enabled=True, shadow_mode=False))
     active = MarketQualityFilter(active_config).assess(context, Direction.BUY)
     assert active.approved is False
-    assert active.active_reasons == ["REGIME_RANGING"]
+    assert active.active_reasons == ["REGIME_RANGING_LOW_ADX_0.0"]
 
 
 def test_regime_allow_list_can_make_a_trend_only_profile_explicit():

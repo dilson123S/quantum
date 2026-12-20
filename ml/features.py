@@ -133,6 +133,30 @@ def extract_features(
     }
 
 
+SEQUENCE_LENGTH = 6
+
+
+def prior_bar_features(df, steps, point_size, direction):
+    """Encode preceding closed bars for the current candidate, oldest first."""
+    if len(df) < 9 + steps:
+        raise ValueError("Insufficient closed bars for sequence")
+    result = {}
+    for lag in range(steps - 1, 0, -1):
+        history = df.iloc[len(df) - lag - 10:len(df) - lag]
+        bar = history.iloc[-1]
+        features = extract_features(history, spread_points=float(bar.get("spread", 0)),
+                                    atr_value=float(bar.get("atr", 1)), point_size=point_size,
+                                    direction=direction)
+        result.update({f"lag{lag}_{name}": value for name, value in features.items()})
+    return result
+
+
+def sequence_matrix(df, features, steps):
+    columns = [f"lag{lag}_{name}" for lag in range(steps - 1, 0, -1) for name in features]
+    values = df[columns + list(features)].fillna(0.0).to_numpy(dtype=np.float32)
+    return values.reshape(len(df), steps, len(features))
+
+
 def extract_features_dataframe(
     df: pd.DataFrame,
     structure_scores: Optional[List[float]] = None,
@@ -147,16 +171,16 @@ def extract_features_dataframe(
     results = []
 
     for i in range(n):
-        if i < 10:
+        if i < 9:
             results.append({col: 0.0 for col in FEATURE_COLUMNS})
             continue
 
-        window = df.iloc[max(0, i - 1): i + 1]
+        window = df.iloc[i - 9: i + 1]
         struct_s = structure_scores[i] if structure_scores and i < len(structure_scores) else 0.0
         trend_s = trend_scores[i] if trend_scores and i < len(trend_scores) else 0.0
 
         feat = extract_features(
-            df.iloc[max(0, i - 1): i + 1],
+            window,
             structure_score=struct_s,
             trend_score=trend_s,
         )

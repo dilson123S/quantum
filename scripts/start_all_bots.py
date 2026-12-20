@@ -82,7 +82,6 @@ bots = [
     ("QuantTradingBot-USDJPY-M15-DemoE", ["main.py", "--config", "config/bot_e", "--mode", "demo"]),
     ("QuantTradingBot-GoldDemoF", ["main.py", "--config", "config/bot_f_gold", "--mode", "demo"]),
     ("QuantTradingBot-AlchemistG", ["main.py", "--config", "config/bot_g_alchemist", "--mode", "demo"]),
-    ("QuantTradingBot-DerivSynthetic", ["run_deriv_bot.py"]),
 ]
 
 print(f"\nLaunching clean fleet of {len(bots)} bots via Windows WMI (persistent detached)...")

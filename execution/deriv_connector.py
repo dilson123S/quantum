@@ -416,6 +416,6 @@ class DerivConnector(MT5Connector):
             logger.warning(f"Order status on {resolved_symbol}: retcode={res.retcode}, comment={getattr(res, 'comment', '')}")
         return res
 
-    def modify_order(self, ticket: int, sl: Optional[float] = None, tp: Optional[float] = None) -> Any:
+    def modify_order(self, ticket: int, sl: Optional[float] = None, tp: Optional[float] = None, *, expected_magic=None) -> Any:
         """Alias for modify_position to update SL/TP."""
-        return self.modify_position(ticket, sl=sl, tp=tp)
+        return self.modify_position(ticket, sl=sl, tp=tp, expected_magic=expected_magic)

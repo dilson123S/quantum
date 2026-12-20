@@ -173,7 +173,14 @@ class PositionManager:
                     # Atomic Harvest: immediately move SL of remaining volume to entry + buffer so trade CANNOT lose
                     spread_buffer = (symbol_info.point * 10) if symbol_info else 0.10
                     be_sl = round(entry_price + spread_buffer if is_buy else entry_price - spread_buffer, symbol_info.digits if symbol_info else 2)
-                    be_res = self.order_manager.modify_sltp(ticket, sl=be_sl, tp=position.tp)
+                    current = self.connector.get_position_by_ticket(ticket)
+                    if (not current or current.ticket != ticket or current.magic != position.magic
+                            or current.identifier != position.identifier or current.type != position.type
+                            or current.symbol != position.symbol):
+                        return True
+                    if current.sl and (be_sl <= current.sl if is_buy else be_sl >= current.sl):
+                        return True
+                    be_res = self.order_manager.modify_sltp(ticket, sl=be_sl, tp=current.tp)
                     if be_res.success:
                         state["be_set"] = True
                         if self.trade_repository:

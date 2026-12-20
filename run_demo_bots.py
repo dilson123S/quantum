@@ -67,7 +67,7 @@ def _demo_authorized(config_dir):
 
 def main():
     parser = argparse.ArgumentParser(description="Multi-Asset QuantTradingBot Launcher")
-    parser.add_argument("--include-crypto", action="store_true", help="Also launch Crypto (BTC) bot")
+    parser.add_argument("--include-crypto", action="store_true", help="Legacy flag for the retired BTC profiles")
     parser.add_argument("--only-e", action="store_true", help="Supervise only experimental Bot E; attach no duplicate A-D processes")
     parser.add_argument("--only-fleet-2", action="store_true", help="Supervise only Fleet 2 (Bots A2, B2, C2, D2)")
     parser.add_argument("--fleet-2", action="store_true", help="Include Fleet 2 alongside primary fleet")
@@ -94,7 +94,6 @@ def main():
         bots.append(("BOT-E", "Bot E [USDJPY M15 · Confirmación H1 · 0.25% riesgo]", ["main.py", "--config", "config/bot_e", "--mode", "demo"]))
         bots.append(("BOT-F", "Bot F [Permisivo · Liquidity 0.3 ATR · ML Shadow]", ["main.py", "--config", "config/bot_f_gold", "--mode", "demo"]))
         bots.append(("BOT-G", "Bot G [Alchemist Puro · MSNR + CRT · #26082517]", ["main.py", "--config", "config/bot_g_alchemist", "--mode", "demo"]))
-        bots.append(("BOT-DERIV", "Bot Deriv [Sintéticos · Vol75/Vol100/Boom/Crash]", ["run_deriv_bot.py"]))
         if args.fleet_2 or args.all_fleets:
             bots.append(("BOT-A2", "Bot A2 [Alta Frecuencia · ML >= 0.45 · Sep 17]", ["main.py", "--config", "config/bot_a2_gold", "--mode", "demo"]))
             bots.append(("BOT-B2", "Bot B2 [Máximo Rendimiento · ML >= 0.55 · Sep 17]", ["main.py", "--config", "config/bot_b2_gold", "--mode", "demo"]))
@@ -102,7 +101,7 @@ def main():
             bots.append(("BOT-D2", "Bot D2 [Control Estancamiento · Sin ML · Sep 17]", ["main.py", "--config", "config/bot_d2_gold", "--mode", "demo"]))
     
     if args.include_crypto:
-        bots.append((None, "Bitcoin H1 (QuantTradingBot-BtcDemo)", ["main.py", "--config", "config/demo_btc", "--mode", "demo"]))
+        print("[SKIP] Los perfiles BTC H1 y H4 fueron retirados.")
 
     # Telegram Interactive Bot Listener
     if not args.only_e:

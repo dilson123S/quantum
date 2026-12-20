@@ -359,7 +359,7 @@ def generate_training_samples(market_data: Dict[str, Dict[str, pd.DataFrame]]) -
                 is_b = "BOOM" in str(t_sym).upper()
                 is_c = "CRASH" in str(t_sym).upper()
 
-                # Special autopsy reinforcement: Ticket 9854947448 was a cluster continuation trap in Boom 500
+                # Special autopsy reinforcement: Ticket 700011 was a cluster continuation trap in Boom 500
                 was_trap = "JUMP_CLUSTER" in str(t_confs) or t_status == "TIME_DECAY_EXIT" or t_profit < -10.0
 
                 if is_win:
@@ -550,7 +550,7 @@ def train_nanojev_neural_net(
 def train_tabular_predictor(
     X: np.ndarray,
     y: np.ndarray,
-    save_path: str = "data/ml_model.joblib",
+    save_path: str = "data/experiments/deriv_tabular_research.joblib",
 ) -> None:
     """Train calibrated Gradient Boosting classifier on canonical features."""
     logger.info(f"=== TRAINING CANONICAL TABULAR PREDICTOR ({len(X)} samples) ===")
@@ -588,6 +588,7 @@ def train_tabular_predictor(
         "training_time": time.time(),
         "metrics": {"auc": auc, "accuracy": acc},
     }
+    os.makedirs(os.path.dirname(os.path.abspath(save_path)), exist_ok=True)
     joblib.dump(payload, save_path)
     logger.info(f"[SUCCESS] Tabular ML model saved to: {save_path}")
 
@@ -608,7 +609,7 @@ def main():
     train_nanojev_neural_net(X_nano, y_nano, epochs=45, save_path="data/torch_nanojev_model.pt")
 
     # 4. Train Tabular Gradient Boosting Predictor
-    train_tabular_predictor(X_tab, y_tab, save_path="data/ml_model.joblib")
+    train_tabular_predictor(X_tab, y_tab)
 
     # 5. Verify live integration with PyTorchNanoJevEngine
     from filters.system_one.pytorch_nanojev import PyTorchNanoJevEngine

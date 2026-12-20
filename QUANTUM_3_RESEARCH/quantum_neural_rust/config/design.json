@@ -1,0 +1,17 @@
+{
+ "title":"Quantum Neural Rust · análisis exploratorio independiente del ejecutor",
+ "symbols":["XAUUSD","US Tech 100","US SP 500","Wall Street 30"],
+ "allowed":["2025-10-01","2026-09-01"],"warmup_before":"2026-01-01",
+ "folds":[["2026-03-01","2026-04-01","2026-05-01","2026-07-01"],["2026-05-01","2026-06-01","2026-07-01","2026-09-01"]],
+ "gap_min":90,"bar_max_gap_ms":60000,"max_wait_ms":5000,"max_age_ms":5000,
+ "decision":"cada M5 completa en sesión 00:05 UTC hasta 90 min antes de 16:40 NY; sin cruce de día. Contexto sobre barras completas; sin relleno.",
+ "sequence":[64,32,24],"atr":14,"ttl":60,"tp":1.5,"latency":1000,
+ "risk":[10000,0.0025,0.005,2,1,0.0025],"threshold":0.10,
+ "seeds":[4711,4712,4713],"epochs":50,"patience":7,"batch":256,"lr":0.0003,"weight_decay":0.0001,
+ "calibration":"OLS por acción en calibración, barreras por temperatura. Directa >=0.1R. Secundaria resta 1 dispersión antes de decidir. Referencias multicategoría sobre mejor acción neta, sin cambios posteriores. Aleatorio empareja oportunidades.",
+ "hybrid":"Core y directa calibrada por orden de solicitud, Core primero en empate. Duplicado si instrumento y bloque M5 coinciden. Sin reoptimización.",
+ "statistics":"10000 remuestreos de semanas ISO completas sobre el neto diario. Comparaciones unilaterales centradas y Holm. Generalización si mejora pérdidas predictivas contra ambas referencias en ambos cortes y utilidad positiva estable. Memoria condicionada a señal económica y comparación preliminar positiva; ONNX solo con utilidad predictiva demostrada.",
+ "stress":"1.5x spread, 1.5x cargo, 3 s, deslizamiento adverso 1 tick por lado, omitir primer tick. Bracket fijo y lotes de referencia frente a reejecución con recálculo. Proveedor alternativo solo donde exista soporte y procedencia.",
+ "resources":"Prioridad inferior, 2 hilos CPU, 1 GPU limitada, memoria libre >=1.4 GiB, disco libre >=6 GiB. 100M por lotes. Sin reservas desde septiembre 2026 ni memorias en vivo.",
+ "closure":"0 inventario y medición; 1 paridad y oráculos; 2 mediana 3 repeticiones; 3 etiquetas ordenadas; 4 controles; 5-7 tres semillas y dos cortes; 8 condicional; 9-10 cartera, frecuencia, estrés; 11 condicional. Sin promoción."
+}

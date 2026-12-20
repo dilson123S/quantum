@@ -1,0 +1,57 @@
+{
+  "torch": "2.11.0+cu128",
+  "rust": "quantum_rust_core",
+  "nparam": 76987,
+  "inputs": [
+    [
+      4,
+      64,
+      9
+    ],
+    [
+      4,
+      32,
+      9
+    ],
+    [
+      4,
+      24,
+      9
+    ],
+    [
+      4,
+      55
+    ]
+  ],
+  "heads": [
+    [
+      4,
+      2,
+      3
+    ],
+    [
+      4,
+      3,
+      5
+    ],
+    [
+      4,
+      2,
+      2
+    ],
+    [
+      4,
+      2
+    ],
+    [
+      4,
+      64
+    ]
+  ],
+  "finite": true,
+  "comparisons": 12,
+  "context": 55,
+  "stamp": 1760529600000,
+  "weights": "untrained temporary, CPU",
+  "peak_MB": 632.58
+}

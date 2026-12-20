@@ -22,6 +22,15 @@ from filters.system_one.base import (
 
 logger = logging.getLogger(__name__)
 
+KEV_RESPONSE_FIELDS = {
+    "thesis_alignment": {"enum": ["aligned", "mixed", "contradictory", "insufficient"]},
+    "thesis_confidence": {"type": "number", "minimum": 0, "maximum": 1},
+    "evidence_score": {"type": "integer", "minimum": 1, "maximum": 5},
+    "evidence_confidence": {"type": "number", "minimum": 0, "maximum": 1},
+    "trap_risk": {"enum": ["genuine_expansion", "potential_trap", "overextended_exhaustion"]},
+    "trap_confidence": {"type": "number", "minimum": 0, "maximum": 1},
+}
+
 
 class KevProvider(BaseSystemOneProvider):
     """Kev System 1 Provider (Local or OpenRouter / wire-compatible endpoint)."""
@@ -32,11 +41,15 @@ class KevProvider(BaseSystemOneProvider):
         endpoint_url: Optional[str] = None,
         api_key: Optional[str] = None,
         timeout_seconds: float = 4.0,
+        seed: Optional[int] = None,
+        structured_response: bool = False,
     ):
         super().__init__(name="Kev", model_name=model_name, device="auto")
         self.endpoint_url = endpoint_url or os.getenv("KEV_ENDPOINT_URL", "http://localhost:11434/v1/chat/completions")
         self.api_key = api_key or os.getenv("KEV_API_KEY", os.getenv("OPENROUTER_API_KEY", ""))
         self.timeout_seconds = timeout_seconds
+        self.seed = seed
+        self.structured_response = structured_response
         self._is_ready = True
 
     def evaluate(
@@ -134,6 +147,17 @@ class KevProvider(BaseSystemOneProvider):
             "temperature": 0.1,
             "response_format": {"type": "json_object"},
         }
+        if self.seed is not None:
+            payload["seed"] = self.seed
+        if self.structured_response:
+            payload["max_tokens"] = 192
+            payload["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {"name": "kev_decision", "strict": True, "schema": {
+                    "type": "object", "properties": KEV_RESPONSE_FIELDS,
+                    "required": list(KEV_RESPONSE_FIELDS), "additionalProperties": False,
+                }},
+            }
         body = json.dumps(payload).encode("utf-8")
         headers = {"Content-Type": "application/json"}
         if self.api_key:

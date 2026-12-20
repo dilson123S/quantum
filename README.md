@@ -1,5 +1,7 @@
 # QuantTradingBot
 
+> **Rama de investigación de Quantum** · [Código y pruebas de NanoJev y Rust](QUANTUM_3_RESEARCH/README.md) · [Viabilidad de NanoJev Crypto](QUANTUM_3_RESEARCH/nanojev_cripto_viabilidad_20261219/INFORME.md). Copia para revisión sin credenciales ni datos operativos.
+
 A professional, institutional-grade algorithmic trading bot connected to **MetaTrader 5 (MT5)**, powered by a multi-timeframe **5-Confirmation Scoring Engine** and an advanced quantitative risk management framework.
 
 ---

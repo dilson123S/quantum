@@ -89,7 +89,10 @@ def train_model(
     if positive == 0 or negative == 0:
         return False, {"error": "Dataset contains a single label class"}
 
-    folds = list(_purged_temporal_splits(df["time"], n_splits, purge_bars))
+    ends = pd.to_datetime(df["label_end"], utc=True, errors="raise") if "label_end" in df else None
+    if ends is not None and (ends.isna().any() or (ends < df["time"]).any()):
+        return False, {"error": "Invalid label_end timestamps"}
+    folds = list(_purged_temporal_splits(df["time"], n_splits, purge_bars, ends))
     if len(folds) != n_splits:
         return False, {
             "error": (
@@ -99,7 +102,32 @@ def train_model(
         }
 
     model_params = {**DEFAULT_PARAMS, **(params or {})}
-    model_params["scale_pos_weight"] = negative / positive
+    def fit_window(indices):
+        fit_idx = indices
+        calibration_idx = None
+        if calibrate:
+            times = df["time"].iloc[indices]
+            unique = times.drop_duplicates().to_numpy()
+            boundary = int(len(unique) * 0.8)
+            if boundary > purge_bars and boundary < len(unique):
+                prefix = indices[(times < unique[boundary - purge_bars]).to_numpy()]
+                if ends is not None:
+                    prefix = prefix[(ends.iloc[prefix] < unique[boundary]).to_numpy()]
+                tail = indices[(times >= unique[boundary]).to_numpy()]
+                if len(np.unique(y[prefix])) == 2 and len(np.unique(y[tail])) == 2:
+                    fit_idx, calibration_idx = prefix, tail
+        positives = int(y[fit_idx].sum())
+        params = {**model_params, "scale_pos_weight": (len(fit_idx) - positives) / positives}
+        raw = XGBClassifier(**params)
+        raw.fit(X[fit_idx], y[fit_idx], verbose=False)
+        if calibration_idx is None:
+            return raw, raw
+        from sklearn.calibration import CalibratedClassifierCV
+        from sklearn.frozen import FrozenEstimator
+        calibrated = CalibratedClassifierCV(FrozenEstimator(raw), method="sigmoid")
+        calibrated.fit(X[calibration_idx], y[calibration_idx])
+        return raw, calibrated
+
     fold_metrics: List[Dict[str, Any]] = []
     invalid_folds: List[Dict[str, Any]] = []
     for fold_number, (train_idx, val_idx) in enumerate(folds, start=1):
@@ -112,13 +140,13 @@ def train_model(
                 "val_size": len(val_idx),
             })
             continue
-        model = XGBClassifier(**model_params)
-        model.fit(X[train_idx], y_train, verbose=False)
+        raw, model = fit_window(train_idx)
         predicted = model.predict(X[val_idx])
         probabilities = model.predict_proba(X[val_idx])[:, 1]
         auc = float(roc_auc_score(y_val, probabilities))
         fold_metrics.append({
             "fold": fold_number,
+            "calibrated": model is not raw,
             "train_size": int(len(train_idx)),
             "val_size": int(len(val_idx)),
             "train_end": df["time"].iloc[train_idx].max().isoformat(),
@@ -167,8 +195,7 @@ def train_model(
         _save_report(report, report_path)
         return False, report
 
-    raw_model = XGBClassifier(**model_params)
-    raw_model.fit(X, y, verbose=False)
+    raw_model, final_model = fit_window(np.arange(len(y)))
     report["feature_importance"] = [
         {"feature": feature, "importance": round(float(importance), 4)}
         for feature, importance in sorted(
@@ -177,25 +204,7 @@ def train_model(
         )
     ]
 
-    if calibrate:
-        try:
-            from sklearn.calibration import CalibratedClassifierCV
-            calibrated_model = CalibratedClassifierCV(
-                estimator=XGBClassifier(**model_params),
-                cv=3,
-                method="sigmoid",
-            )
-            calibrated_model.fit(X, y)
-            final_model = calibrated_model
-            report["calibrated"] = True
-            logger.info("[ML Trainer] Final model calibrated via Platt sigmoid scaling.")
-        except Exception as exc:
-            logger.warning("[ML Trainer] Calibration failed (%s); using uncalibrated model.", exc)
-            final_model = raw_model
-            report["calibrated"] = False
-    else:
-        final_model = raw_model
-        report["calibrated"] = False
+    report["calibrated"] = final_model is not raw_model
 
     report["status"] = "ACCEPTED_SHADOW_ONLY"
     _ensure_parent(model_path)
@@ -205,7 +214,7 @@ def train_model(
 
 
 def _purged_temporal_splits(
-    timestamps: pd.Series, n_splits: int, purge_bars: int
+    timestamps: pd.Series, n_splits: int, purge_bars: int, label_ends: Optional[pd.Series] = None
 ) -> Iterator[Tuple[np.ndarray, np.ndarray]]:
     """Yield expanding, timestamp-grouped folds with a label-horizon purge."""
     ordered_times = pd.Index(timestamps.drop_duplicates().sort_values())
@@ -225,6 +234,8 @@ def _purged_temporal_splits(
             ordered_times[val_end_idx - 1],
         )
         train_idx = np.flatnonzero(values <= train_end)
+        if label_ends is not None:
+            train_idx = train_idx[(label_ends.iloc[train_idx] < val_start).to_numpy()]
         val_idx = np.flatnonzero((values >= val_start) & (values <= val_end))
         yield train_idx, val_idx
 

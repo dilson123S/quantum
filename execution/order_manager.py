@@ -136,6 +136,15 @@ class OrderManager:
             message = getattr(check, "comment", "MT5 order pre-check failed.") if check else "MT5 order pre-check failed."
             return ExecutionResult(success=False, retcode=check_retcode, message=message)
 
+        if magic_number==26082514 and symbol=="XAUUSD" and not self.connector.mock_mode:
+            import sqlite3
+            from evolution.demo_live import queue_gold_market
+            try:
+                queue_gold_market(mt5,trade_setup,sl,tp)
+            except (ValueError,sqlite3.Error,OSError) as exc:
+                return ExecutionResult(success=False,message=str(exc))
+            return ExecutionResult(success=False,message="gold_plan_queued_for_reservation_only")
+
         result = self.connector.execute_with_retry(request)
         if result is None:
             return ExecutionResult(success=False, message="Order execution failed after retries.")
@@ -284,7 +293,7 @@ class OrderManager:
         route_error = self._validate_order_route()
         if route_error:
             return route_error
-        result = self.connector.modify_position(ticket, sl=sl, tp=tp)
+        result = self.connector.modify_position(ticket, sl=sl, tp=tp, expected_magic=getattr(self.config, "magic_number", None))
         if result is None:
             return ExecutionResult(success=False, message="Modify position failed.")
 
