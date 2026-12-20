@@ -2,6 +2,7 @@
 from datetime import datetime, timedelta, timezone
 
 import pandas as pd
+import pytest
 
 from backtest.engine import (
     BacktestEngine, BacktestResult, BacktestTrade, InstrumentSpec,
@@ -393,4 +394,50 @@ def test_pullback_pending_lifecycle_and_target_reached(monkeypatch):
     assert result.opportunity_cost_r_missed_target >= 2.0
     events = [e for e in result.pending_events if e.event == "EXPIRED_TARGET_REACHED"]
     assert len(events) == 1
+
+def test_sweep_replay_veto_uses_only_closed_signal_data(monkeypatch):
+    from types import SimpleNamespace
+
+    import backtest.engine as engine_module
+    from core.constants import Direction
+    from strategy.sweep_strategy import SweepReversalSignal
+
+    config = engine_module.AppConfig()
+    config.sweep_reversal.enabled = True
+    config.filters.news_filter = False
+    config.filters.session_filter = False
+    decisions = []
+
+    def veto(state):
+        decisions.append(state)
+        return SimpleNamespace(thesis_alignment="contradictory", trap_risk=None, evidence_score=4)
+
+    engine = engine_module.BacktestEngine(config, sweep_evaluator=veto)
+    signal = SweepReversalSignal(Direction.BUY, 2000, 1990, 2020, "ASIA_LOW", 1995, 0.25, 2)
+    monkeypatch.setattr(engine.sweep_strategy, "detect_sweep_reversal", lambda *args: signal)
+    monkeypatch.setattr(engine_module, "build_decision_context", lambda *args, **kwargs: {"session": {"label": "ASIA"}})
+    window = engine_module.pd.DataFrame([{
+        "time": engine_module.pd.Timestamp("2026-10-01T01:45:00Z"),
+        "atr": 5.0, "adx": 23.0, "rsi": 47.0,
+    }])
+    next_bar = {"time": engine_module.pd.Timestamp("2026-10-01T02:00:00Z"), "open": 2000, "spread": 2}
+    spec = engine_module.InstrumentSpec(point=0.01, tick_size=0.01, tick_value=1)
+
+    result = engine._plan_sweep_reversal("XAUUSD", window, None, None, None, next_bar, 10000, 0, 0, spec)
+    assert result == (True, None)
+    assert decisions == [{
+        "symbol": "XAUUSD", "timeframe": config.timeframes.entry, "direction": "BUY", "session": "ASIA",
+        "adx": 23.0, "rsi": 47.0, "impulse_atr": 0.25, "sweep_confirmed": True,
+    }]
+    engine.sweep_evaluator = None
+    handled, trade = engine._plan_sweep_reversal(
+        "XAUUSD", window, None, None, None, next_bar, 10000, 0, 0, spec,
+    )
+    assert handled and trade is not None
+    assert trade.entry_time == next_bar["time"]
+    assert trade.entry_price == pytest.approx(2000.03)
+    delayed_bar = {**next_bar, "time": next_bar["time"] + timedelta(hours=1)}
+    assert engine._plan_sweep_reversal(
+        "XAUUSD", window, None, None, None, delayed_bar, 10000, 0, 0, spec,
+    ) == (True, None)
 

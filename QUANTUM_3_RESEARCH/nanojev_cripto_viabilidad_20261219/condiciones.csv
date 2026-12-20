@@ -1,0 +1,5 @@
+symbol,tick,lot,spread_med,floor,min_stop,required_distance,atr_rounded_median,pct_lt_floor
+BTCUSD,0.001,0.01,2.424,18.424,20.0,38.424,121.107,99.986
+ETHUSD,1e-05,0.1,0.585,1.58,1.0,2.58,6.15857,99.975
+SOLUSD,0.001,0.5,0.03,0.14,0.1,0.24,0.328,99.975
+XRPUSD,0.0001,500.0,0.0003,0.0011,0.001,0.0021,0.0045,99.976

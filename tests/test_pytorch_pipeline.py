@@ -189,3 +189,12 @@ class TestPyTorchPredictorAndMLFilter(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+def test_success_logit_updates_inference_head():
+    model = TemporalGRUPredictor(num_features=15)
+    output = model(torch.rand(4, 6, 15))
+    assert torch.allclose(output["success_logits"].sigmoid(), output["success_prob"])
+    torch.nn.functional.binary_cross_entropy_with_logits(
+        output["success_logits"], torch.ones_like(output["success_logits"])
+    ).backward()
+    assert model.success_head.weight.grad.abs().sum().item() > 0

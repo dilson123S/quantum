@@ -29,7 +29,7 @@ class TestSystemOneArchitecture(unittest.TestCase):
         provider = NanoJevProvider()
         decision = provider.evaluate(self.sample_candidate)
         self.assertIsNotNone(decision)
-        self.assertEqual(decision.provider, "NanoJev")
+        self.assertEqual(decision.provider, "NanoJev-PyTorch")
         self.assertEqual(decision.signal_id, "test_sig_001")
         self.assertIn(decision.thesis_alignment, [ThesisAlignment.ALIGNED.value, ThesisAlignment.MIXED.value])
         self.assertTrue(decision.is_favorable(min_score=3))

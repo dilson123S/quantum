@@ -1802,19 +1802,22 @@ function renderPerformanceLab(labData) {
     const a = h2h.adaptive || {};
     const d = h2h.deltas || {};
 
-    setText("h2h-base-ver", b.version || "v1.0 Línea Base");
-    setText("h2h-base-pf", b.profit_factor != null ? b.profit_factor.toFixed(2) : "1.34");
-    setText("h2h-base-exp", `${b.expectancy_r >= 0 ? '+' : ''}${(b.expectancy_r || 0.18).toFixed(2)} R`);
-    setText("h2h-base-stability", (b.r_stability_ratio || 0.42).toFixed(2));
-    setText("h2h-base-wr", `${b.win_rate != null ? b.win_rate.toFixed(1) : 62.5}%`);
-    setText("h2h-base-dd", `${b.max_drawdown_pct != null ? b.max_drawdown_pct.toFixed(1) : 3.8}%`);
+    const metric = (value, digits, suffix = "") =>
+      Number.isFinite(value) ? value.toFixed(digits) + suffix : "\u2014";
 
-    setText("h2h-adapt-ver", a.version || "v1.3 Adaptativa");
-    setText("h2h-adapt-pf", a.profit_factor != null ? a.profit_factor.toFixed(2) : "1.57");
-    setText("h2h-adapt-exp", `${a.expectancy_r >= 0 ? '+' : ''}${(a.expectancy_r || 0.26).toFixed(2)} R`);
-    setText("h2h-adapt-stability", (a.r_stability_ratio || 0.58).toFixed(2));
-    setText("h2h-adapt-wr", `${a.win_rate != null ? a.win_rate.toFixed(1) : 68.5}%`);
-    setText("h2h-adapt-dd", `${a.max_drawdown_pct != null ? a.max_drawdown_pct.toFixed(1) : 3.2}%`);
+    setText("h2h-base-ver", b.version);
+    setText("h2h-base-pf", metric(b.profit_factor, 2));
+    setText("h2h-base-exp", metric(b.expectancy_r, 2, " R"));
+    setText("h2h-base-stability", metric(b.r_stability_ratio, 2));
+    setText("h2h-base-wr", metric(b.win_rate, 1, "%"));
+    setText("h2h-base-dd", metric(b.max_drawdown_pct, 1, "%"));
+
+    setText("h2h-adapt-ver", a.version);
+    setText("h2h-adapt-pf", metric(a.profit_factor, 2));
+    setText("h2h-adapt-exp", metric(a.expectancy_r, 2, " R"));
+    setText("h2h-adapt-stability", metric(a.r_stability_ratio, 2));
+    setText("h2h-adapt-wr", metric(a.win_rate, 1, "%"));
+    setText("h2h-adapt-dd", metric(a.max_drawdown_pct, 1, "%"));
 
     // Incremental Learning Value & Decision Improvement Rate (DIR) & Regret
     const inc = labData.incremental_learning;
@@ -1894,12 +1897,12 @@ function renderPerformanceLab(labData) {
   const ps = labData.paired_shadow_comparison;
   if (pairedEl && ps) {
     if (pairedBadge) pairedBadge.textContent = ps.status || "MUESTRA INSUFICIENTE (N<15)";
-    if (bootstrapBadge && ps.bootstrap_ci_95) {
-      bootstrapBadge.textContent = `Bootstrap IC 95%: ${ps.bootstrap_ci_95}`;
+    if (bootstrapBadge) {
+      bootstrapBadge.textContent = `Bootstrap IC 95%: ${ps.bootstrap_ci_95 ?? "\u2014"}`;
     }
-    setText("paired-permutation-label", ps.permutation_label || "Permutación: p=0.503 — evidencia insuficiente");
-    setText("paired-permutation-val", ps.permutation_p_value != null ? ps.permutation_p_value.toFixed(3) : "0.503");
-    setText("paired-ci-warning", ps.ci_warning || "⚠️ IC no interpretable como evidencia confirmatoria — N=2");
+    setText("paired-permutation-label", ps.permutation_label || "\u2014");
+    setText("paired-permutation-val", ps.permutation_p_value != null ? ps.permutation_p_value.toFixed(3) : "\u2014");
+    setText("paired-ci-warning", ps.ci_warning || "");
 
     if (ps.opportunities && ps.opportunities.length > 0) {
       pairedEl.innerHTML = ps.opportunities.map(opp => {

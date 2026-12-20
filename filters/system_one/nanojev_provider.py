@@ -6,15 +6,12 @@ in a single neural forward pass using PyTorch, optimized for consumer hardware (
 from __future__ import annotations
 
 import logging
-import time
 from typing import Any, Dict, List, Optional
 
 from filters.system_one.base import (
     BaseSystemOneProvider,
     STANDARD_TRADING_QUESTIONS,
     SystemOneDecision,
-    ThesisAlignment,
-    TrapRisk,
 )
 from filters.system_one.pytorch_nanojev import PyTorchNanoJevEngine
 
@@ -69,23 +66,6 @@ class NanoJevProvider(BaseSystemOneProvider):
                 results.append(decision)
             except Exception as exc:
                 logger.error(f"[NanoJev Provider] Neural forward pass failed for candidate: {exc}")
-                # Safe heuristic fallback
-                score = candidate.get("score", {})
-                tot = score.get("total", 50.0) if isinstance(score, dict) else 50.0
-                results.append(
-                    SystemOneDecision(
-                        signal_id=candidate.get("signal_id", "fallback"),
-                        provider="NanoJev-Fallback",
-                        model_name="nanojev-0.6b-fallback",
-                        latency_ms=0.5,
-                        thesis_alignment=ThesisAlignment.ALIGNED.value if tot >= 60.0 else ThesisAlignment.MIXED.value,
-                        thesis_confidence=0.70 if tot >= 60.0 else 0.50,
-                        evidence_score=4 if tot >= 65.0 else 3,
-                        evidence_confidence=0.70 if tot >= 60.0 else 0.50,
-                        trap_risk=TrapRisk.GENUINE_EXPANSION.value if tot >= 60.0 else TrapRisk.POTENTIAL_TRAP.value,
-                        trap_confidence=0.70 if tot >= 60.0 else 0.50,
-                        raw_response={"total_score": tot},
-                    )
-                )
+                results.append(None)
 
         return results

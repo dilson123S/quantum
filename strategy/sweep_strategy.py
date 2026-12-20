@@ -32,6 +32,47 @@ class SweepReversalSignal:
     risk_reward: float
 
 
+def sweep_macro_allows(signal, setup, higher, allow_exhaustion):
+    """Apply the live H4/D1 trend veto and key-level exhaustion exemption."""
+    if allow_exhaustion and any(
+        level in signal.level_name.upper()
+        for level in ("LOW", "HIGH", "PDL", "PDH", "ASIA", "SWING", "DEMAND", "SUPPLY")
+    ):
+        return True
+    buy = signal.direction == Direction.BUY
+    if setup is not None and len(setup) >= 20:
+        row = setup.iloc[-1]
+        close, fast, medium, slow = (float(row.get(key, 0) or 0)
+                                    for key in ("close", "ema_fast", "ema_medium", "ema_slow"))
+        if buy and close < slow and fast < medium:
+            return False
+        if not buy and close > slow and fast > medium:
+            return False
+    if higher is not None and len(higher) >= 20:
+        close = float(higher["close"].iloc[-1])
+        ema = float(higher["close"].ewm(span=50, adjust=False).mean().iloc[-1])
+        if (buy and close < ema * 0.98) or (not buy and close > ema * 1.02):
+            return False
+    return True
+
+
+def sweep_ai_state(symbol, timeframe, signal, context, closed_bar):
+    return {
+        "symbol": symbol, "timeframe": timeframe, "direction": signal.direction.value,
+        "session": context.get("session", {}).get("label", "UNKNOWN"),
+        "adx": float(closed_bar.get("adx", 25.0)), "rsi": float(closed_bar.get("rsi", 50.0)),
+        "impulse_atr": float(signal.penetration_atr), "sweep_confirmed": True,
+    }
+
+
+def sweep_ai_veto(decision):
+    return decision is not None and (
+        decision.thesis_alignment in ("contradictory", "insufficient")
+        or decision.trap_risk in ("potential_trap", "overextended_exhaustion")
+        or decision.evidence_score <= 2
+    )
+
+
 class SweepReversalStrategy:
     """Evaluates closed-bar context to generate sweep reversal trade opportunities."""
 

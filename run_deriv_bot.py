@@ -182,6 +182,9 @@ class QuantumDerivBot:
         with open(path, "r", encoding="utf-8") as f:
             return yaml.safe_load(f)
 
+    def _entries_enabled(self) -> bool:
+        return self.config.get("execution", {}).get("entries_enabled") is True
+
     def start(
         self,
         login: Optional[int] = None,
@@ -190,6 +193,9 @@ class QuantumDerivBot:
         max_iterations: Optional[int] = None,
     ):
         """Start trading operations."""
+        if not self._entries_enabled():
+            logger.info("Deriv retired. Entries and automated position management are disabled.")
+            return
         logger.info("=" * 65)
         mode_label = "SIMULATION / DRY-RUN" if self.dry_run else "LIVE / DEMO MT5"
         logger.info(f"   QUANTUM-DERIV: SYNTHETIC INDICES ENGINE [{mode_label}]")
@@ -232,6 +238,8 @@ class QuantumDerivBot:
 
     def _iteration(self):
         """Execute one scan loop across all configured synthetic indices."""
+        if not self._entries_enabled():
+            return
         account = self.connector.get_account_info()
         if account is None:
             now = time.time()
@@ -342,7 +350,8 @@ class QuantumDerivBot:
                     )
                     if s1_res.approved:
                         layer = len(sym_positions) + 1
-                        self._execute_spike_trade(signal, balance, layer=layer, s1_res=s1_res)
+                        active_decision = None if self.synthetic_s1_evaluator.shadow_mode else s1_res
+                        self._execute_spike_trade(signal, balance, layer=layer, s1_res=active_decision)
                         bc_positions += 1
                         open_count += 1
                     else:
@@ -374,7 +383,8 @@ class QuantumDerivBot:
                     )
                     if s1_res.approved:
                         layer = len(sym_positions) + 1
-                        self._execute_volatility_trade(signal, balance, layer=layer, s1_res=s1_res)
+                        active_decision = None if self.synthetic_s1_evaluator.shadow_mode else s1_res
+                        self._execute_volatility_trade(signal, balance, layer=layer, s1_res=active_decision)
                         vol_positions += 1
                         open_count += 1
                     else:
@@ -415,6 +425,8 @@ class QuantumDerivBot:
 
     def _execute_spike_trade(self, sig: SpikeSignal, balance: float, layer: int = 1, s1_res: Optional[Any] = None):
         """Execute a Boom or Crash spike sniper trade (supports pyramiding up to 4 layers)."""
+        if not self._entries_enabled():
+            return
         lot, risk = self.risk_manager.calculate_trade_risk(sig.symbol, sig.entry_price, sig.sl_price, balance)
         
         tier = getattr(s1_res, "tier", "TIER_A_ALPHA") if s1_res else "TIER_A_ALPHA"
@@ -486,6 +498,8 @@ class QuantumDerivBot:
 
     def _execute_volatility_trade(self, sig: SyntheticVolatilitySignal, balance: float, layer: int = 1, s1_res: Optional[Any] = None):
         """Execute a Volatility Index trade (supports pyramiding up to 4 layers)."""
+        if not self._entries_enabled():
+            return
         lot, risk = self.risk_manager.calculate_trade_risk(sig.symbol, sig.entry_price, sig.sl_price, balance)
         
         tier = getattr(s1_res, "tier", "TIER_A_ALPHA") if s1_res else "TIER_A_ALPHA"
@@ -675,7 +689,7 @@ class QuantumDerivBot:
                     target_sl = round(price_open + (lock_dist if direction == Direction.BUY else -lock_dist), spec.digits)
                     if (direction == Direction.BUY and target_sl > sl) or (direction == Direction.SELL and (sl == 0 or target_sl < sl)):
                         logger.info(f"[SPIKE PROFIT LOCK] Securing gain for {symbol} (ticket {ticket}) @ {target_sl} (Gain: {gain:.2f} pts).")
-                        self.connector.modify_order(ticket, sl=target_sl, tp=tp)
+                        self.connector.modify_order(ticket, sl=target_sl, tp=tp, expected_magic=self.config["bot"]["magic_number"])
                 continue
 
             # Stage 2: Lock 50% of the gain when price reaches 75% progress towards TP (Volatility indices only)
@@ -684,7 +698,7 @@ class QuantumDerivBot:
                 target_sl = round(price_open + (lock_dist if direction == Direction.BUY else -lock_dist), spec.digits)
                 if (direction == Direction.BUY and target_sl > sl) or (direction == Direction.SELL and (sl == 0 or target_sl < sl)):
                     logger.info(f"[PROFIT LOCK 50%] Securing gain for {symbol} (ticket {ticket}) @ {target_sl}.")
-                    self.connector.modify_order(ticket, sl=target_sl, tp=tp)
+                    self.connector.modify_order(ticket, sl=target_sl, tp=tp, expected_magic=self.config["bot"]["magic_number"])
                     continue
 
             # Stage 1: Move to Break-even (+ small buffer) when reaching 50% progress towards TP or 1.0R (Volatility indices only)
@@ -694,7 +708,7 @@ class QuantumDerivBot:
                 new_sl = round(price_open + (buffer_pts if direction == Direction.BUY else -buffer_pts), spec.digits)
                 if (direction == Direction.BUY and new_sl > sl) or (direction == Direction.SELL and (sl == 0 or new_sl < sl)):
                     logger.info(f"[BREAK-EVEN] Moving SL to entry for {symbol} (ticket {ticket}) @ {new_sl}.")
-                    self.connector.modify_order(ticket, sl=new_sl, tp=tp)
+                    self.connector.modify_order(ticket, sl=new_sl, tp=tp, expected_magic=self.config["bot"]["magic_number"])
 
     def stop(self):
         """Stop bot and disconnect safely."""
@@ -726,6 +740,12 @@ def main():
     parser.add_argument("--dry-run", action="store_true", help="Run in mock/dry-run mode without sending real orders")
     parser.add_argument("--iterations", type=int, default=None, help="Number of scan iterations to run (optional, default runs indefinitely)")
     args = parser.parse_args()
+
+    with open(args.config, encoding="utf-8") as settings:
+        config = yaml.safe_load(settings) or {}
+    if config.get("execution", {}).get("entries_enabled") is not True:
+        logger.info("Deriv retired. Entries and automated position management are disabled.")
+        return
 
     # Enforce strictly 1 instance running in Windows
     _lock_socket = acquire_singleton_lock()

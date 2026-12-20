@@ -37,7 +37,7 @@ def test_market_quality_filter_macro_expansion():
 
     # Context with ASIA_LOW sweep during bearish trend expansion
     context_sell_expansion = {
-        "regime": {"label": "RANGING"},
+        "regime": {"label": "RANGING", "adx": 21.0},
         "smc": {
             "sweeps": [
                 {

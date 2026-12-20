@@ -218,13 +218,13 @@ def test_paired_shadow_preview_with_guards():
 
     preview = lab.get_paired_shadow_preview(total_trades=4)
     assert "Bootstrap" in preview["method"]
-    assert preview["total_paired_opportunities"] == 2
+    assert preview["total_paired_opportunities"] == 0
     assert preview["is_sufficient"] is False
     assert "MUESTRA INSUFICIENTE" in preview["status"]
 
     # Low-N guard verified
-    assert "⚠️ IC no interpretable como evidencia confirmatoria — N=2" in preview["ci_warning"]
-    assert "evidencia insuficiente" in preview["permutation_label"]
+    assert "⚠️ IC no interpretable como evidencia confirmatoria — N=0" in preview["ci_warning"]
+    assert "Sin datos" in preview["permutation_label"]
 
 
 def test_single_use_holdout_metadata_and_bot_voice():
@@ -244,10 +244,9 @@ def test_single_use_holdout_metadata_and_bot_voice():
         evidence={"trades_evaluated": 4}
     )
     quote = conclusion["quote"]
-    assert "Tengo 2 observaciones emparejadas" in quote
-    assert "p=0.503" in quote
-    assert "Mantengo la regla bloqueada" in quote
-    assert "Holdout H-001" in quote
+    assert "requiere pares registrados" in quote
+    assert oos_status["sample_size_oos"] == 0
+    assert oos_status["rule_promotion_allowed"] is False
 
 
 def test_full_lab_payload_stage42_integration():
@@ -282,5 +281,5 @@ def test_full_lab_payload_stage42_integration():
     assert "H-001" in oos["partitions"]["holdout_set"]
 
     # Check R Stability Ratio
-    assert payload["head_to_head"]["baseline"]["r_stability_ratio"] == 0.42
-    assert payload["head_to_head"]["adaptive"]["r_stability_ratio"] == 0.58
+    assert payload["head_to_head"]["baseline"]["r_stability_ratio"] == payload["expectancy_audit"]["r_stability_ratio"]
+    assert payload["head_to_head"]["deltas"]["is_verified_improvement"] is False

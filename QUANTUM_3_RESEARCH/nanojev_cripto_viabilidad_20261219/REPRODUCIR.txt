@@ -1,0 +1,10 @@
+$ErrorActionPreference = 'Stop'
+$env:OMP_NUM_THREADS = '1'
+$env:OPENBLAS_NUM_THREADS = '1'
+$env:RAYON_NUM_THREADS = '2'
+$env:CUDA_VISIBLE_DEVICES = '-1'
+$interprete = '..\quantum_neural_rust\.venv\Scripts\python.exe'
+foreach ($archivo in @('muestra.py','canal.py','resumir.py','auditar.py')) {
+    & $interprete -I -B -u $archivo
+    if ($LASTEXITCODE -ne 0) { throw "Error en $archivo" }
+}

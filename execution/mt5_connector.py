@@ -1,5 +1,16 @@
 import time
 import logging
+import os
+import math
+import hashlib
+import json
+import sys
+import threading
+import sqlite3
+import uuid
+from contextlib import closing
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Optional, Any, List
 from datetime import datetime, timedelta, timezone
 import pandas as pd
@@ -14,6 +25,32 @@ except ImportError:
 
 
 logger = logging.getLogger(__name__)
+_ROOT = Path(__file__).resolve().parents[1]
+_LOADED_SOURCE_SHA256 = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+
+_AUDIT_FIELDS = {
+    "attempt_id": "TEXT PRIMARY KEY", "ts_ms": "INTEGER", "updated_ms": "INTEGER",
+    "checkpoint": "INTEGER", "state": "TEXT", "pid": "INTEGER", "source_sha256": "TEXT",
+    "account": "INTEGER", "server": "TEXT", "ticket": "INTEGER", "symbol": "TEXT",
+    "magic": "INTEGER", "expected_magic": "INTEGER", "side": "TEXT", "sl_before": "REAL",
+    "tp_before": "REAL", "sl_requested": "REAL", "tp_requested": "REAL", "sl_after": "REAL",
+    "tp_after": "REAL", "widening": "INTEGER", "caller": "TEXT", "origin": "TEXT",
+    "dispatch_ms": "INTEGER", "retcode_sent": "INTEGER", "broker_comment": "TEXT",
+    "retcode": "INTEGER", "comment": "TEXT", "sl_observed_after": "REAL",
+}
+
+
+def _store_stop_audit(path, row):
+    """Monotone upsert also permits idempotent replay of JSONL after contention."""
+    cols = tuple(_AUDIT_FIELDS)
+    definitions = ", ".join(f"{col} {kind}" for col, kind in _AUDIT_FIELDS.items())
+    assignments = ", ".join(f"{col}=excluded.{col}" for col in cols[1:])
+    with closing(sqlite3.connect(path, timeout=.05)) as db, db:
+        db.execute("begin immediate")
+        db.execute(f"create table if not exists modify_audit({definitions})")
+        db.execute(f"insert into modify_audit({','.join(cols)}) values({','.join('?' for _ in cols)}) "
+                   f"on conflict(attempt_id) do update set {assignments} "
+                   "where excluded.checkpoint>modify_audit.checkpoint",tuple(row.get(k) for k in cols))
 
 
 class MT5Connector:
@@ -21,9 +58,14 @@ class MT5Connector:
     Wrapper for MetaTrader5 API with fallback/mock capabilities if MT5 is unavailable.
     """
 
-    def __init__(self, mock_mode: bool = False):
+    def __init__(self, mock_mode: bool = False, *, protection_db=None):
         self.mock_mode = mock_mode or not MT5_AVAILABLE
         self.connected = False
+        self._stop_lock = threading.Lock()
+        self._protection_db = protection_db or (Path(__file__).resolve().parents[1] / "data" / "stop-protection.sqlite3")
+        self._audit_local = bool(protection_db or self.mock_mode)
+        self._audit_db = (Path(self._protection_db).with_suffix(".audit.sqlite3") if self._audit_local
+                          else _ROOT/"evolution/runtime/demo-live.sqlite3")
 
     @staticmethod
     def is_terminal_running() -> bool:
@@ -449,7 +491,22 @@ class MT5Connector:
             logger.error(f"Failed to calculate profit: {mt5.last_error()}")
         return profit
 
+    def _retired_entry(self, request):
+        if self.mock_mode:
+            return False
+        if mt5 is None:
+            return True
+        action = request.get("action")
+        return not ((action == mt5.TRADE_ACTION_DEAL and request.get("position"))
+                    or (action == mt5.TRADE_ACTION_REMOVE and request.get("order")))
+
     def send_order(self, request: dict) -> Any:
+        if self._retired_entry(request):
+            return SimpleNamespace(retcode=10013, comment="strategies_retired_management_only")
+        if self._unreserved_gold_entry(request):
+            return SimpleNamespace(retcode=10013, comment="gold_D_requires_shared_coordinator")
+        if mt5 and request.get("action") == mt5.TRADE_ACTION_SLTP:
+            return SimpleNamespace(retcode=10013, comment="use_guarded_modify_position")
         if self.mock_mode:
             class MockResult:
                 retcode = 10009
@@ -473,32 +530,139 @@ class MT5Connector:
 
         return mt5.order_check(request)
 
-    def modify_position(self, ticket: int, sl: Optional[float] = None, tp: Optional[float] = None) -> Any:
+    def _checkpoint(self,row,state):
+        row.update(state=state,checkpoint=row["checkpoint"]+1,updated_ms=time.time_ns()//1000000)
+        try:
+            if not self._audit_local and not self._audit_db.is_file():
+                raise OSError("missing coordinator")
+            _store_stop_audit(self._audit_db,row)
+            return True
+        except (sqlite3.Error,OSError):
+            try:
+                folder=self._audit_db.parent if self._audit_local else Path(mt5.terminal_info().data_path)/"MQL5/Files"
+                path=folder/datetime.now(timezone.utc).strftime("stop_audit_%Y%m%d.log")
+                with path.open("a",encoding="utf8") as stream:
+                    stream.write(json.dumps(row,default=str)+"\n")
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                return True
+            except (OSError,AttributeError,TypeError):
+                logger.exception("SLTP audit unavailable %s",row["attempt_id"])
+                return False
+
+    def modify_position(self, ticket, sl=None, tp=None, *, expected_magic=None, caller=None):
+        frame=sys._getframe(1)
+        row=dict(attempt_id=uuid.uuid4().hex,ts_ms=time.time_ns()//1000000,checkpoint=0,
+                 ticket=ticket,expected_magic=expected_magic,sl_requested=sl,tp_requested=tp,
+                 caller=caller or f"{frame.f_globals.get('__name__')}.{frame.f_code.co_name}:{frame.f_lineno}",
+                 pid=os.getpid(),source_sha256=_LOADED_SOURCE_SHA256,origin="local",retcode_sent=0)
+        if not self._checkpoint(row,"started"):
+            return SimpleNamespace(order=ticket,retcode=10013,comment="audit_unavailable")
+        try:
+            result=self._modify_guarded(ticket,sl,tp,expected_magic,row)
+            row.update(retcode=getattr(result,"retcode",None),comment=getattr(result,"comment",None))
+            return result
+        except Exception as exc:
+            row["comment"]=type(exc).__name__
+            raise
+        finally:
+            if not self._checkpoint(row,"finished" if row.get("retcode") is not None else "unknown"):
+                logger.error("SLTP audit finalization failed for %s",row["attempt_id"])
+
+    def _modify_guarded(self,ticket,sl,tp,expected_magic,row):
+        """Ordinary SL protection; an ambiguous acknowledgement requires reconciliation."""
+        def refuse(reason):
+            logger.warning("SLTP ticket=%s refused=%s", ticket, reason)
+            return SimpleNamespace(order=ticket, retcode=10013, comment=reason)
+
         if self.mock_mode:
-            class MockResult:
-                retcode = 10009
-                order = ticket
-                comment = "Mock modify sent"
-            return MockResult()
+            return refuse("no_broker_position")
 
-        position = self.get_position_by_ticket(ticket)
-        if position is None:
-            logger.error(f"Position {ticket} not found for modification.")
-            return None
+        def guarded():
+            with self._stop_lock, closing(sqlite3.connect(self._protection_db, timeout=2)) as db, db:
+                db.execute("create table if not exists stops(k text primary key, price real not null)")
+                db.execute("begin immediate")
+                account = mt5.account_info() if mt5 and not self.mock_mode else None
+                if account:
+                    row.update(account=account.login,server=account.server)
+                if not account or account.trade_mode != mt5.ACCOUNT_TRADE_MODE_DEMO or account.server != "Deriv-Demo":
+                    return refuse("demo_identity")
+                pos = self.get_position_by_ticket(ticket)
+                if pos:
+                    sign=1 if pos.type==mt5.POSITION_TYPE_BUY else -1
+                    row.update(symbol=pos.symbol,magic=pos.magic,side="BUY" if sign==1 else "SELL",
+                               sl_before=pos.sl,tp_before=pos.tp,sl_after=sl,tp_after=pos.tp if tp is None else tp,
+                               widening=int(bool(pos.sl and sl is not None and sign*(sl-pos.sl)<0)),
+                               sl_observed_after=pos.sl)
+                if not pos or pos.ticket != ticket or not expected_magic or pos.magic != expected_magic:
+                    return refuse("ownership")
+                info = mt5.symbol_info(pos.symbol)
+                quote = mt5.symbol_info_tick(pos.symbol)
+                if not info or not quote or not 0 < quote.bid <= quote.ask or not info.trade_tick_size > 0:
+                    return refuse("contract_or_quote")
+                if not 0 <= time.time()*1000 - quote.time_msc <= 5000:
+                    return refuse("stale_quote")
+                step = info.trade_tick_size
+                side = 1 if pos.type == mt5.POSITION_TYPE_BUY else -1
+                mark = quote.bid if side == 1 else quote.ask
+                key = (account.login, pos.identifier, pos.magic, pos.symbol, side)
+                key = repr(key)
+                saved = db.execute("select price from stops where k=?", (key,)).fetchone()
+                best = saved[0] if saved else None
+                if pos.sl and (best is None or side*(pos.sl-best)>0):
+                    best = pos.sl
+                    db.execute("insert or replace into stops values (?,?)", (key,best))
+                if tp is not None and tp != pos.tp:
+                    return refuse("target_change")
+                if sl is None or not math.isfinite(sl) or sl <= 0:
+                    return refuse("invalid_stop")
+                new = round(round(sl/step)*step, info.digits)
+                row["sl_after"]=new
+                if (best is not None and side*(new-best)<0) or new == pos.sl:
+                    return refuse("no_improvement")
+                distance = side*(mark-new)
+                freeze = info.trade_freeze_level*info.point
+                if (distance <= 0 or distance < info.trade_stops_level*info.point or distance <= freeze
+                        or pos.sl and freeze and side*(mark-pos.sl)<=freeze):
+                    return refuse("stops_or_freeze")
+                request = dict(action=mt5.TRADE_ACTION_SLTP, position=ticket, symbol=pos.symbol,
+                               magic=expected_magic, sl=new, tp=pos.tp)
+                check = mt5.order_check(request)
+                latest = self.get_position_by_ticket(ticket)
+                def identity(p):
+                    return (p.ticket,p.identifier,p.symbol,p.magic,p.type,p.sl,p.tp) if p else None
+                verified_account = mt5.account_info()
+                if (not verified_account or verified_account.login != account.login
+                        or verified_account.server != account.server or verified_account.trade_mode != account.trade_mode):
+                    return refuse("account_changed")
+                if not check or check.retcode or identity(latest)!=identity(pos):
+                    return refuse("precheck_or_state_changed")
+                logger.info("SLTP pid=%s ticket=%s symbol=%s old=%s new=%s magic=%s",
+                            os.getpid(),ticket,pos.symbol,pos.sl,new,expected_magic)
+                row.update(dispatch_ms=time.time_ns()//1000000,origin="dispatch",sl_observed_after=None)
+                if not self._checkpoint(row,"pre_send"):
+                    return refuse("audit_unavailable")
+                final=self.get_position_by_ticket(ticket)
+                current=mt5.account_info()
+                if identity(final)!=identity(pos) or (not current or (current.login,current.server,current.trade_mode)!=
+                        (account.login,account.server,account.trade_mode)):
+                    row["origin"]="local"
+                    return refuse("precheck_or_state_changed")
+                result = mt5.order_send(request)
+                row.update(retcode_sent=getattr(result,"retcode",None),broker_comment=getattr(result,"comment",None),origin="broker")
+                after = self.get_position_by_ticket(ticket)
+                row["sl_observed_after"]=getattr(after,"sl",None)
+                if not result or result.retcode != mt5.TRADE_RETCODE_DONE:
+                    return result
+                db.execute("insert or replace into stops values (?,?)", (key,new))
+                if (not after or identity(after)[:5]!=identity(pos)[:5] or after.sl!=new or after.tp!=pos.tp):
+                    return refuse("accepted_observation_mismatch")
+                return result
 
-        request = {
-            "action": mt5.TRADE_ACTION_SLTP,
-            "position": ticket,
-            "symbol": position.symbol,
-        }
-        
-        if sl is not None: request["sl"] = sl
-        else: request["sl"] = position.sl
-        
-        if tp is not None: request["tp"] = tp
-        else: request["tp"] = position.tp
-
-        return self.execute_with_retry(request)
+        try:
+            return guarded()
+        except (sqlite3.Error, OSError) as exc:
+            return refuse("guard_storage_unavailable:" + type(exc).__name__)
 
     def close_position(self, ticket: int, volume: Optional[float] = None, symbol: Optional[str] = None) -> Any:
         if self.mock_mode:
@@ -539,7 +703,18 @@ class MT5Connector:
         
         return self.execute_with_retry(request)
 
+    def _unreserved_gold_entry(self, request):
+        return (not self.mock_mode and mt5 is not None and request.get("magic")==26082514
+                and request.get("symbol")=="XAUUSD" and not request.get("position")
+                and request.get("action") in (mt5.TRADE_ACTION_DEAL, mt5.TRADE_ACTION_PENDING))
+
     def execute_with_retry(self, request: dict, max_retries: int = 3, delay: float = 0.5) -> Optional[Any]:
+        if self._retired_entry(request):
+            return SimpleNamespace(retcode=10013, comment="strategies_retired_management_only")
+        if self._unreserved_gold_entry(request):
+            return SimpleNamespace(retcode=10013, comment="gold_D_requires_shared_coordinator")
+        if mt5 and request.get("action") == mt5.TRADE_ACTION_SLTP:
+            return SimpleNamespace(retcode=10013, comment="use_guarded_modify_position")
         if self.mock_mode:
             return self.send_order(request)
 

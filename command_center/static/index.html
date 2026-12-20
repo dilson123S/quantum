@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="es" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>Quantum Command Center</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Crect width='48' height='48' rx='10' fill='%23171929'/%3E%3Cpath d='M24 6 39 15V31L24 40 9 31V15Z M24 14l9 5v9l-9 5-9-5v-9Z M24 24l16 15' fill='none' stroke='%23b0a1ff' stroke-width='3'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/style.css">
+  <script defer src="/static/controls.js"></script>
+  <script defer src="/static/app.js"></script>
+</head>
+<body>
+  <a id="skip" class="skip" href="#main">Saltar al contenido</a>
+  <div id="shell">
+    <aside id="sidebar"></aside>
+    <div id="workspace">
+      <header id="topbar"></header>
+      <div role="status" style="padding:8px 18px;background:#16333d;color:#e4fff7;font-size:14px">
+        Solo gestión · Entradas de Quantum bloqueadas · Estrategias retiradas · Resultados y modelos históricos
+      </div>
+      <main id="main" tabindex="-1"></main>
+    </div>
+  </div>
+  <button id="shade" aria-label="Cerrar menú" hidden></button>
+  <dialog id="search-dialog" aria-labelledby="search-title"></dialog>
+  <dialog id="case-dialog" aria-labelledby="case-title"></dialog>
+  <div id="notice" role="status"></div>
+  <noscript>Activa JavaScript para consultar Quantum Command Center.</noscript>
+</body>
+</html>

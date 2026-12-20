@@ -76,13 +76,14 @@ pyramiding:
   allow_deep_retest_stage2: true
 
 execution:
+  entries_enabled: false
   slippage_points: 2.0
   time_decay_exit_enabled: true
 
 system_one:
   enabled: true
   provider: nanojev # PyTorch Neural Engine
-  shadow_mode: false # ACTIVE: Block setups where NanoJev detects traps or contradictory macro thesis
+  shadow_mode: true # Record NanoJev decisions during experimental validation
   device: cpu
   min_evidence_score: 3
   min_confidence: 0.60

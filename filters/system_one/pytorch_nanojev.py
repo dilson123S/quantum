@@ -11,7 +11,6 @@ import time
 from typing import Any, Dict, List, Optional
 import numpy as np
 import torch
-import torch.nn as nn
 
 from filters.system_one.base import (
     BaseSystemOneProvider,
@@ -47,7 +46,7 @@ class PyTorchNanoJevEngine:
         self._load_or_initialize()
 
     def _load_or_initialize(self):
-        """Load pretrained checkpoint or initialize calibrated neural weights."""
+        """Load a trained checkpoint if available."""
         if os.path.exists(self.model_path):
             try:
                 state = torch.load(self.model_path, map_location=self.device, weights_only=False)
@@ -57,31 +56,8 @@ class PyTorchNanoJevEngine:
                 logger.info(f"[NanoJev PyTorch] Loaded neural checkpoint from {self.model_path} onto {self.device}")
                 return
             except Exception as exc:
-                logger.warning(f"[NanoJev PyTorch] Could not load checkpoint ({exc}); using calibrated initial weights.")
-
-        # Initialize calibrated prior weights
-        self._calibrate_initial_weights()
-        self.net.eval()
-        self._loaded = True
-        logger.info(f"[NanoJev PyTorch] Initialized calibrated neural decision engine on {self.device}")
-
-    def _calibrate_initial_weights(self):
-        """Pre-calibrate network linear layers with domain knowledge priors."""
-        with torch.no_grad():
-            # In thesis head: positive macro, absorption, cluster increase ALIGNED (class 0)
-            nn.init.orthogonal_(self.net.thesis_head.weight)
-            nn.init.constant_(self.net.thesis_head.bias, 0.0)
-
-            # In evidence head: higher confluence weights activate scores 4 and 5
-            nn.init.orthogonal_(self.net.evidence_head.weight)
-            nn.init.constant_(self.net.evidence_head.bias, 0.0)
-
-            # In trap head: weak absorption activates POTENTIAL_TRAP (class 1)
-            nn.init.orthogonal_(self.net.trap_head.weight)
-            nn.init.constant_(self.net.trap_head.bias, 0.0)
-
-            # In confidence head: bias towards 0.65
-            nn.init.constant_(self.net.conf_head.bias, 0.60)
+                logger.warning("NanoJev checkpoint unavailable: %s", exc)
+        logger.warning("NanoJev neural evaluation unavailable for %s", self.model_path)
 
     def extract_evidence_tensor(self, candidate: Dict[str, Any]) -> torch.Tensor:
         """Map candidate state dictionary to 16-dimensional normalized tensor."""
@@ -140,6 +116,8 @@ class PyTorchNanoJevEngine:
         questions: Optional[Dict[str, Dict[str, Any]]] = None,
     ) -> SystemOneDecision:
         """Run PyTorch neural forward pass and construct SystemOneDecision."""
+        if not self._loaded:
+            raise RuntimeError("NanoJev checkpoint unavailable")
         start_t = time.perf_counter()
         tensor_x = self.extract_evidence_tensor(candidate)
 
@@ -199,7 +177,7 @@ class PyTorchNanoJevEngine:
             evidence_score = 3
             conf = 0.65
             trap_val = TrapRisk.POTENTIAL_TRAP.value
-        elif not has_spike and not is_vol and (wick_ratio < 0.05 or total_score < 45.0):
+        elif not has_spike and not is_vol and (wick_ratio < 0.05 or total_score <= 45.0):
             thesis_val = ThesisAlignment.CONTRADICTORY.value
             evidence_score = min(evidence_score, 1)
             trap_val = TrapRisk.POTENTIAL_TRAP.value

@@ -20,7 +20,7 @@ from indicators.structure import get_market_structure
 from indicators.trend import calculate_all_trend_indicators
 from indicators.volatility import calculate_all_volatility_indicators
 from indicators.volume import calculate_all_volume_indicators
-from ml.features import extract_features
+from ml.features import SEQUENCE_LENGTH, extract_features, prior_bar_features
 from risk.stop_loss import StopLossCalculator
 from risk.take_profit import TakeProfitCalculator
 from strategy.scorer import ScoreEngine
@@ -153,7 +153,7 @@ def _label_dataframe(
     history_bars = max(250, cfg.structure.max_swing_age + 50)
     warmup = max(history_bars, cfg.structure.swing_lookback + cfg.structure.swing_confirmation + 20)
 
-    for i in range(warmup, len(df) - lookahead_bars):
+    for i in range(warmup, len(df) - lookahead_bars - 1):
         window = df.iloc[i - history_bars + 1:i + 1]
         structure = get_market_structure(
             df=window,
@@ -166,7 +166,7 @@ def _label_dataframe(
             use_choch=cfg.structure.use_choch,
             max_swing_age=cfg.structure.max_swing_age,
         )
-        bar_time = current_time = window.iloc[-1]["time"]
+        bar_time = window.iloc[-1]["time"] + _bar_duration(timeframe)
         setup_slice = _closed_mtf_slice(df_setup, bar_time, cfg.timeframes.setup)
         htf_slice = _closed_mtf_slice(df_htf, bar_time, cfg.timeframes.higher)
         # A profile requiring MTF confirmation cannot be truthfully labelled
@@ -184,21 +184,29 @@ def _label_dataframe(
         swing = structure.last_swing_high if direction == Direction.BUY else structure.last_swing_low
         if swing is None:
             continue
-        buffer = max(float(cfg.trade.breakout_buffer_points), 1.0) * point
-        entry = float(swing.price) + buffer if direction == Direction.BUY else float(swing.price) - buffer
-        # A structural pending stop must still be ahead of current price.
-        if (direction == Direction.BUY and entry <= float(current["close"])) or (
-            direction == Direction.SELL and entry >= float(current["close"])
-        ):
-            continue
-
-        atr = float(current["atr"])
         spread_price = max(0.0, float(current.get("spread", 0.0))) * point
+        close = float(current["close"])
+        pullback = cfg.trade.entry_mode.value == "pullback"
+        entry = float(swing.price)
+        if pullback:
+            if (direction == Direction.BUY and close <= entry + spread_price) or (
+                direction == Direction.SELL and close >= entry
+            ):
+                continue
+            expiry_bars = cfg.trade.pullback_expiry_bars
+        else:
+            buffer = max(float(cfg.trade.breakout_buffer_points), 1.0) * point
+            entry += buffer if direction == Direction.BUY else -buffer
+            if (direction == Direction.BUY and entry <= close + spread_price) or (
+                direction == Direction.SELL and entry >= close
+            ):
+                continue
+            expiry_bars = cfg.trade.breakout_expiry_bars
+        atr = float(current["atr"])
         sl = sl_calc.calculate_sl(direction, entry, structure, atr, spread_price, cfg.volatility, point)
         tp = tp_calc.calculate_tp(direction, entry, sl, structure, atr, cfg.trade)
-        expiry_bars = max(1, int(cfg.trade.breakout_expiry_bars))
         label, filled = _breakout_outcome(
-            df.iloc[i + 1:i + 1 + lookahead_bars], direction, entry, sl, tp, expiry_bars=expiry_bars
+            df.iloc[i + 1:i + 1 + lookahead_bars], direction, entry, sl, tp, expiry_bars=expiry_bars, pullback=pullback, point=point
         )
         features = extract_features(
             window.iloc[-60:],
@@ -207,10 +215,12 @@ def _label_dataframe(
             spread_points=float(current.get("spread", 0.0)),
             atr_value=atr,
             point_size=point,
+            direction=direction.value,
         )
         rows.append({
             "symbol": symbol,
             "time": current["time"],
+            "label_end": df.iloc[i + 1 + lookahead_bars]["time"],
             "direction": direction.value,
             "entry_price": entry,
             "sl_price": sl,
@@ -218,8 +228,14 @@ def _label_dataframe(
             "filled": int(filled),
             "label": int(label),
             **features,
+            **prior_bar_features(window, SEQUENCE_LENGTH, point, direction.value),
         })
     return pd.DataFrame(rows)
+
+
+def _bar_duration(timeframe: str) -> timedelta:
+    multiplier = {"M": 1, "H": 60, "D": 1440}[timeframe[0].upper()]
+    return timedelta(minutes=multiplier * int(timeframe[1:]))
 
 
 def _closed_mtf_slice(data: Optional[pd.DataFrame], entry_time, timeframe: str) -> Optional[pd.DataFrame]:
@@ -229,8 +245,7 @@ def _closed_mtf_slice(data: Optional[pd.DataFrame], entry_time, timeframe: str) 
         entry_time = entry_time.to_pydatetime()
     if getattr(entry_time, "tzinfo", None) is None:
         entry_time = entry_time.replace(tzinfo=timezone.utc)
-    minutes = {"M1": 1, "M5": 5, "M15": 15, "M30": 30, "H1": 60, "H4": 240, "D1": 1440}
-    cutoff = entry_time - timedelta(minutes=minutes.get(timeframe, 15))
+    cutoff = entry_time - _bar_duration(timeframe)
     result = data[data["time"] <= cutoff]
     return result.iloc[-250:] if not result.empty else None
 
@@ -242,16 +257,23 @@ def _breakout_outcome(
     sl: float,
     tp: float,
     expiry_bars: int = 4,
+    pullback: bool = False,
+    point: float = 0.0,
 ) -> tuple[int, bool]:
     """Conservative OHLC simulation: the SL wins an intra-bar tie."""
     filled = False
     for bar_idx, (_, bar) in enumerate(future.iterrows()):
         high, low = float(bar["high"]), float(bar["low"])
+        spread = max(0.0, float(bar.get("spread", 0.0))) * point
+        just_filled = not filled
         if not filled:
             if bar_idx >= expiry_bars:
                 return 0, False
-            triggered = high >= entry if direction == Direction.BUY else low <= entry
-            invalidated = low <= sl if direction == Direction.BUY else high >= sl
+            if pullback:
+                triggered = low + spread <= entry if direction == Direction.BUY else high >= entry
+            else:
+                triggered = high + spread >= entry if direction == Direction.BUY else low <= entry
+            invalidated = low <= sl if direction == Direction.BUY else high + spread >= sl
             # OHLC cannot order both events. Match the live/backtest
             # stop-first policy: the position is treated as filled and lost.
             if invalidated and triggered:
@@ -259,17 +281,19 @@ def _breakout_outcome(
             if invalidated:
                 return 0, False
             filled = triggered
-            if not filled:
+            spread = max(0.0, float(bar.get("spread", 0.0))) * point
+        just_filled = not filled
+        if not filled:
                 continue
         if direction == Direction.BUY:
             if low <= sl:
                 return 0, True
-            if high >= tp:
+            if high >= tp and (not pullback or not just_filled or float(bar.get("close", low)) >= tp):
                 return 1, True
         else:
-            if high >= sl:
+            if high + spread >= sl:
                 return 0, True
-            if low <= tp:
+            if low + spread <= tp and (not pullback or not just_filled or float(bar.get("close", high)) + spread <= tp):
                 return 1, True
     return 0, filled
 

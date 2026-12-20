@@ -315,6 +315,7 @@ class SymbolConfig(BaseModel):
 
 
 class MLConfig(BaseModel):
+    breakout_shadow_model_path: Optional[str] = None
     enabled: bool = True
     shadow_mode: bool = True
     # An accepted model is not enough permission to let it block trades.

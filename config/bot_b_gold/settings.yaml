@@ -41,12 +41,12 @@ market:
   symbols:
   - XAUUSD
 ml:
-  allow_active_filter: true
+  allow_active_filter: false
   enabled: true
   min_confidence: 0.55
   model_path: data/ml_model.joblib
   retrain_weeks: 4
-  shadow_mode: false
+  shadow_mode: true
   training_months: 6
 momentum:
   macd_fast: 12

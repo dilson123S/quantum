@@ -139,6 +139,7 @@ class TemporalGRUPredictor(nn.Module):
                 "direction_logits": direction_logits,
                 "direction_probs": F.softmax(direction_logits, dim=-1),
                 "success_prob": success_prob,
+                "success_logits": success_logits,
                 "volatility": volatility_pred,
                 "attention_weights": attn_weights,
             }

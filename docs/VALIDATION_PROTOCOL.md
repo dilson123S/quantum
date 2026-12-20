@@ -76,3 +76,37 @@ para forzar una orden. Antes de demo, el perfil debe demostrar tanto el ritmo
 objetivo como los criterios de aceptación anteriores. Si alcanza muchos trades
 pero la expectativa es negativa, queda rechazado: no se corrigen umbrales con
 el mismo bloque histórico. Véase `INTRADAY_PROFILE.md` para el experimento M5.
+
+
+### Flota y aprendizaje
+
+El operador atribuye las entradas tardías de A–D en demo a señales residuales al
+reiniciar y reportó que el defecto original ya fue corregido. Las ejecuciones
+afectadas deben conservarse en el diario como incidente y revisarse aparte al
+evaluar el código posterior. El ciclo de entrada sincroniza la primera vela
+cerrada observada y limita las entradas en velas siguientes a 180 segundos
+después del cierre. BTC H1 y H4 están retirados. Los sintéticos siguen en pruebas.
+
+El dataset nuevo registra el fin del horizonte de la etiqueta y seis velas por
+candidato. Los CSV anteriores se pueden evaluar como datos tabulares, con
+purga por marcas temporales y sin la validación adicional de fin de horizonte.
+La etiqueta mide alcance de TP en la simulación de entrada, SL y vencimiento.
+El benchmark mide clasificación y cobertura. La expectativa neta requiere un
+replay emparejado con costes y manejo de posiciones del perfil.
+
+### Ablación de Kev y NanoJev
+
+El backtester de MT5 evalúa el barrido con la vela cerrada. Para simular la
+ejecución utiliza la apertura de la vela inmediatamente siguiente, el spread,
+la tolerancia de deriva y el deslizamiento del perfil. El replay de Kev usa el
+mismo detector y la misma política de veto que el bot.
+
+`scripts/evaluate_gold_kev.py` compara el perfil Bot B sobre los datos de
+`data/experiments/gold_filter_replay` y guarda los resultados en
+`data/experiments/gold_kev_replay`. Requiere un modelo Kev en el servicio local.
+
+`scripts/evaluate_deriv_nanojev.py` usa las exportaciones M5, M15 y H1 de
+`data/experiments/deriv_nanojev_replay`. Compara cada símbolo con una posición
+base como máximo, el veto de NanoJev y su política de riesgo y objetivos.
+Los resultados por instrumento usan saldos independientes. El swap se estima
+con las condiciones del contrato disponibles al descargar el histórico.

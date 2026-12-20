@@ -16,7 +16,7 @@ import numpy as np
 import pandas as pd
 import torch
 
-from ml.features import FEATURE_COLUMNS, extract_features
+from ml.features import FEATURE_COLUMNS, extract_features, prior_bar_features, sequence_matrix
 from ml.torch_models import TemporalGRUPredictor
 
 logger = logging.getLogger("PyTorchPredictor")
@@ -63,6 +63,9 @@ class PyTorchPredictor:
 
         try:
             checkpoint = torch.load(self.model_path, map_location=self.device, weights_only=False)
+            self.sequence_length = int(checkpoint.get("sequence_length", 1))
+            self.test_start = checkpoint.get("test_start")
+            self.dataset_sha256 = checkpoint.get("dataset_sha256")
             self.features = checkpoint.get("features", FEATURE_COLUMNS)
 
             # Reconstruct architecture
@@ -152,13 +155,15 @@ class PyTorchPredictor:
                 direction=direction,
             )
 
-            feat_vec = np.array([feat_dict.get(c, 0.0) for c in self.features], dtype=np.float32)
+            if self.sequence_length > 1:
+                feat_dict.update(prior_bar_features(df, self.sequence_length, point_size, direction))
+            feat_vec = sequence_matrix(pd.DataFrame([feat_dict]), self.features, self.sequence_length)
             
             # Apply feature normalization if available
             if self.mean is not None and self.std is not None:
                 feat_vec = (feat_vec - self.mean) / self.std
 
-            tensor_in = torch.from_numpy(feat_vec).unsqueeze(0).to(self.device)  # (1, features)
+            tensor_in = torch.from_numpy(feat_vec).to(self.device)
 
             with torch.no_grad():
                 out = self.model(tensor_in)

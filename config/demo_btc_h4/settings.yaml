@@ -6,7 +6,7 @@ bot:
   journal_path: data/journal_demo.db
   max_clock_skew_seconds: 20.0
 validation:
-  status: DEMO_APPROVED
+  status: RETIRED
   summary: Calibrated for BTCUSD H4 Swing Breakout with Closed-Loop Neural Memory
 market:
   symbols:

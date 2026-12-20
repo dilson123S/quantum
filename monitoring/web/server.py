@@ -13,6 +13,7 @@ import re
 import urllib.error
 import urllib.request
 import pandas as pd
+import yaml
 
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
@@ -43,8 +44,8 @@ logger = logging.getLogger(__name__)
 
 # Erroneous trades purged by operator directive (calibrated rules fix)
 EXCLUDED_POSITION_IDS = {
-    1947759262, 1947760301, 1947762802, 1947764305,
-    1949200419, 1949201162, 1949201416, 1949201596,
+    700001, 700002, 700003, 700004,
+    700005, 700006, 700007, 700008,
 }
 
 # Base directory for web assets
@@ -323,7 +324,12 @@ def _fleet_profiles() -> List[Dict[str, Any]]:
     # -------------------------------------------------------------------------
     # DERIV SINTÉTICOS FLEET (M5 · 24/7 Spike Sniper & SMC Volatility)
     # -------------------------------------------------------------------------
-    deriv_status = statuses.get("BOT-DERIV", "ONLINE")
+    try:
+        settings = yaml.safe_load(Path("config/deriv_synthetic/settings.yaml").read_text(encoding="utf-8")) or {}
+        deriv_authorized = settings.get("execution", {}).get("entries_enabled") is True
+    except (OSError, yaml.YAMLError):
+        deriv_authorized = False
+    deriv_status = statuses.get("BOT-DERIV", "UNKNOWN") if deriv_authorized else "RETIRED"
     syn_bots = [
         ("BOT-SYN-B1000", "Boom 1000 Index", "Spike Sniper BUY · PyTorch NanoJev", "#22c55e", "BUY", "spike_sniper"),
         ("BOT-SYN-C1000", "Crash 1000 Index", "Spike Sniper SELL · PyTorch NanoJev", "#ef4444", "SELL", "spike_sniper"),
@@ -342,9 +348,9 @@ def _fleet_profiles() -> List[Dict[str, Any]]:
             "magic": 26099901,
             "profile": "QuantTradingBot-DerivSynthetic",
             "fleet_category": "deriv",
-            "ml_mode": "ACTIVO (PyTorch NanoJev)",
-            "ml_enabled": True,
-            "ml_shadow": False,
+            "ml_mode": "SOMBRA (PyTorch NanoJev)" if deriv_authorized else "RETIRADO",
+            "ml_enabled": deriv_authorized,
+            "ml_shadow": deriv_authorized,
             "min_confidence": 0.65,
             "stagnation": "Time Decay 12 velas",
             "risk_percent": 0.75,
@@ -374,7 +380,7 @@ def _fleet_profiles() -> List[Dict[str, Any]]:
             "liquidity_zone_atr": 1.5,
             "pending_expiry_hours": 2.0,
             "allow_live_trading": False,
-            "execution_authorized": True,
+            "execution_authorized": deriv_authorized,
         })
     return rows
 

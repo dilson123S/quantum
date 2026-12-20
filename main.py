@@ -1,5 +1,6 @@
 """QuantTradingBot main execution loop and orchestrator."""
 import argparse
+import json
 import math
 import signal
 import sys
@@ -35,7 +36,9 @@ from execution.execution_guard import ExecutionGuard
 from database.database import Database
 from database.repository import TradeRepository, SignalRepository, DailyStatsRepository, DecisionContextRepository, RuntimeStateRepository
 from strategy.decision_context import build_decision_context
-from strategy.sweep_strategy import SweepReversalStrategy, SweepReversalSignal
+from strategy.sweep_strategy import (
+    SweepReversalStrategy, SweepReversalSignal, sweep_ai_state, sweep_ai_veto, sweep_macro_allows,
+)
 from strategy.asian_breakdown import AsianBreakdownStrategy, AsianBreakdownSignal
 from strategy.alchemist import detect_alchemist_setup
 from monitoring.logger import setup_logging, get_logger
@@ -321,6 +324,16 @@ class QuantTradingBot:
         strategy_context: Optional[Dict[str, Any]] = None,
     ) -> None:
         """Send a small closed-bar candidate snapshot to Jev asynchronously."""
+        bot = getattr(self.config, "bot", None)
+        if (getattr(bot, "magic_number", None) == 26082514 and bot.mode == BotMode.DEMO
+                and not self.connector.mock_mode and trade_setup.signal.symbol == "XAUUSD"):
+            bar = df_entry["time"].iloc[-1] if "time" in df_entry and not df_entry.empty else None
+            logger.info("K2_GOLD_TIMING_V1 %s", json.dumps(dict(
+                ms=time.time_ns() // 1_000_000, id=trade_setup.signal.signal_id,
+                bar=str(bar) if bar is not None else None, family=strategy,
+                timeframe=trade_setup.signal.timeframe, side=trade_setup.signal.direction.value,
+                entry=trade_setup.entry_price, sl=trade_setup.sl_price, tp=trade_setup.tp_price,
+                pending=trade_setup.is_pending, point=point_size)))
         if not getattr(self, "jev_filter", None) or not self.config.jev.enabled:
             return
         signal_obj = trade_setup.signal
@@ -1466,6 +1479,16 @@ class QuantTradingBot:
                         if is_closed:
                             self._pending_cancel_cooldown[int(trade.ticket)] = now_ts + 1800.0
 
+    @staticmethod
+    def _is_fresh_entry_bar(bar_time, timeframe: str, now: datetime) -> bool:
+        stamp = pd.to_datetime(bar_time, utc=True, errors="coerce")
+        timeframe = timeframe.upper()
+        unit = {"M": 60, "H": 3600, "D": 86400}.get(timeframe[:1])
+        if pd.isna(stamp) or unit is None or not timeframe[1:].isdigit():
+            return False
+        close = stamp + timedelta(seconds=unit * int(timeframe[1:]))
+        return 0 <= (now - close).total_seconds() <= 180
+
     def process_symbol(self, symbol: str) -> None:
         """Process OHLCV download, indicator calculation, and trade scoring for a symbol."""
         entry_tf = self.config.timeframes.entry
@@ -1491,25 +1514,11 @@ class QuantTradingBot:
             # Not a new bar
             return
 
-        # Stale Bar Guard: Prevent executing signals from expired historical bars upon bot startup/restart.
-        now_dt = self._server_now(symbol)
-        bar_open_dt = pd.to_datetime(current_bar_time).to_pydatetime()
-        if bar_open_dt.tzinfo is None:
-            bar_open_dt = bar_open_dt.replace(tzinfo=timezone.utc)
-
-        tf_secs_map = {"M1": 60, "M5": 300, "M15": 900, "M30": 1800, "H1": 3600, "H4": 14400, "D1": 86400}
-        tf_secs = tf_secs_map.get(str(entry_tf).upper(), 3600)
-        bar_close_dt = bar_open_dt + timedelta(seconds=tf_secs)
-        age_since_close = (now_dt - bar_close_dt).total_seconds()
-
-        # If more than 3 minutes (180s) have passed since the candle closed, do not execute on startup.
-        if is_startup and age_since_close > 180:
+        # Synchronize the first observed bar on restart and skip stale bars after delays.
+        if is_startup or not self._is_fresh_entry_bar(current_bar_time, entry_tf, self._server_now(symbol)):
             self.last_bar_time[symbol] = current_bar_time
-            logger.info(
-                "[%s] [STALE BAR GUARD] Latest %s bar closed %.0fs ago (closed: %s, now: %s). "
-                "Synchronized baseline without trading historical candle; waiting for next live bar close.",
-                symbol, entry_tf, age_since_close, bar_close_dt.strftime("%H:%M:%S"), now_dt.strftime("%H:%M:%S")
-            )
+            logger.info("[%s] Synchronized %s at %s without evaluating an entry.",
+                        symbol, entry_tf, current_bar_time)
             return
 
         # A new closed bar is available; fetch the complete indicator window
@@ -1522,7 +1531,8 @@ class QuantTradingBot:
         df_entry, quality = self.cleaner.clean(df_entry_raw)
         if not quality.get("quality_ok", True):
             return
-        current_bar_time = df_entry['time'].iloc[-1]
+        if df_entry['time'].iloc[-1] != current_bar_time:
+            return
         self.last_bar_time[symbol] = current_bar_time
 
         logger.debug(f"[{symbol}] New {entry_tf} bar detected at {current_bar_time}")
@@ -1730,58 +1740,15 @@ class QuantTradingBot:
                     digits=sym_info.digits if sym_info else 2,
                 )
                 if sweep_sig is not None:
-                    # 1. Macro Trend Alignment Filter (H4 / D1)
-                    if getattr(self.config.sweep_reversal, "require_macro_trend_alignment", True):
-                        macro_aligned = True
-                        macro_reasons = []
-                        if df_setup is not None and not df_setup.empty and len(df_setup) >= 20:
-                            last_setup = df_setup.iloc[-1]
-                            ema_fast_h4 = float(last_setup.get("ema_fast", 0.0) or 0.0)
-                            ema_med_h4 = float(last_setup.get("ema_medium", 0.0) or 0.0)
-                            ema_slow_h4 = float(last_setup.get("ema_slow", 0.0) or 0.0)
-                            close_h4 = float(last_setup.get("close", 0.0) or 0.0)
-                            
-                            if sweep_sig.direction == Direction.BUY:
-                                if close_h4 < ema_slow_h4 and ema_fast_h4 < ema_med_h4:
-                                    macro_aligned = False
-                                    macro_reasons.append(f"H4 Bearish (Close {close_h4:.1f} < EMA200 {ema_slow_h4:.1f})")
-                            elif sweep_sig.direction == Direction.SELL:
-                                if close_h4 > ema_slow_h4 and ema_fast_h4 > ema_med_h4:
-                                    macro_aligned = False
-                                    macro_reasons.append(f"H4 Bullish (Close {close_h4:.1f} > EMA200 {ema_slow_h4:.1f})")
-                        
-                        if macro_aligned and df_htf is not None and not df_htf.empty and len(df_htf) >= 20:
-                            last_htf = df_htf.iloc[-1]
-                            close_d1 = float(last_htf.get("close", 0.0) or 0.0)
-                            ema_50_d1 = float(df_htf["close"].ewm(span=50, adjust=False).mean().iloc[-1])
-                            if sweep_sig.direction == Direction.BUY and close_d1 < ema_50_d1 * 0.98:
-                                macro_aligned = False
-                                macro_reasons.append(f"D1 Deep Bearish (Close {close_d1:.1f} < EMA50 {ema_50_d1:.1f})")
-                            elif sweep_sig.direction == Direction.SELL and close_d1 > ema_50_d1 * 1.02:
-                                macro_aligned = False
-                                macro_reasons.append(f"D1 Deep Bullish (Close {close_d1:.1f} > EMA50 {ema_50_d1:.1f})")
-
-                        is_exhaustion_sweep = False
-                        if getattr(self.config.sweep_reversal, "allow_exhaustion_reversals", True):
-                            level_str = str(sweep_sig.level_name).upper()
-                            if any(k in level_str for k in ("LOW", "HIGH", "PDL", "PDH", "ASIA", "SWING", "DEMAND", "SUPPLY")):
-                                is_exhaustion_sweep = True
-                                logger.info(
-                                    "[%s] SFP / Exhaustion sweep approved at key level %s despite macro trend (exploiting institutional absorption)",
-                                    symbol, sweep_sig.level_name
-                                )
-
-                        if not macro_aligned and not is_exhaustion_sweep:
-                            reason_str = ", ".join(macro_reasons)
-                            logger.info(
-                                "[%s] Sweep reversal BLOCKED by Macro Trend Filter: Sweep %s opposes macro trend (%s)",
-                                symbol, sweep_sig.direction.value, reason_str
-                            )
-                            sig_obj = self.sweep_strategy.build_sweep_signal(symbol, entry_tf, sweep_sig)
-                            self.signal_repo.save_signal(
-                                sig_obj, was_traded=False, rejection_reasons=[f"SWEEP_MACRO_TREND_BLOCKED: {reason_str}"]
-                            )
-                            return
+                    if self.config.sweep_reversal.require_macro_trend_alignment and not sweep_macro_allows(
+                        sweep_sig, df_setup, df_htf, self.config.sweep_reversal.allow_exhaustion_reversals,
+                    ):
+                        sig_obj = self.sweep_strategy.build_sweep_signal(symbol, entry_tf, sweep_sig)
+                        self.signal_repo.save_signal(
+                            sig_obj, was_traded=False, rejection_reasons=["SWEEP_MACRO_TREND_BLOCKED"],
+                        )
+                        logger.info("[%s] Sweep reversal opposes macro trend.", symbol)
+                        return
 
                     # 2. ML Filter Validation
                     if getattr(self.config.sweep_reversal, "require_ml_approval", True):
@@ -1815,23 +1782,10 @@ class QuantTradingBot:
 
                     # 3. System 1 AI Decision Model Validation (quantum:latest / NanoJev)
                     if hasattr(self, "system_one_hub") and self.system_one_hub.enabled:
-                        session_label = ctx.get("session", {}).get("label", "UNKNOWN") if ctx else "UNKNOWN"
-                        ai_state = {
-                            "symbol": symbol,
-                            "timeframe": entry_tf,
-                            "direction": sweep_sig.direction.value,
-                            "session": session_label,
-                            "adx": float(df_entry["adx"].iloc[-1]) if "adx" in df_entry.columns else 25.0,
-                            "rsi": float(df_entry["rsi"].iloc[-1]) if "rsi" in df_entry.columns else 50.0,
-                            "impulse_atr": float(sweep_sig.penetration_atr),
-                            "sweep_confirmed": True,
-                        }
+                        ai_state = sweep_ai_state(symbol, entry_tf, sweep_sig, ctx, df_entry.iloc[-1])
                         ai_decision = self.system_one_hub.evaluate_sync(ai_state)
                         if ai_decision:
-                            is_contradictory = ai_decision.thesis_alignment in ("contradictory", "insufficient")
-                            is_trap = ai_decision.trap_risk in ("potential_trap", "overextended_exhaustion")
-                            low_evidence = ai_decision.evidence_score <= 2
-                            if not self.system_one_hub.shadow_mode and (is_contradictory or is_trap or low_evidence):
+                            if not self.system_one_hub.shadow_mode and sweep_ai_veto(ai_decision):
                                 logger.info(
                                     "[%s] Sweep reversal BLOCKED by System-1 AI (%s): thesis=%s, score=%d/5, trap=%s",
                                     symbol, ai_decision.provider, ai_decision.thesis_alignment,
@@ -2236,6 +2190,11 @@ class QuantTradingBot:
             point_size=point_val,
             decision_context=decision_context,
         )
+
+        if (self.config.ml.breakout_shadow_model_path and mode_str == "breakout"
+                and symbol == "XAUUSD" and self.config.timeframes.entry == "H1"):
+            from ml.d_breakout_shadow import observe
+            observe(self.config.ml.breakout_shadow_model_path, df_entry, signal_obj.direction.value)
 
         # 10. Execution.  Reserve first: SQLite's unique signal_id is the
         # inter-process idempotency lock.  No second process/restart can now
